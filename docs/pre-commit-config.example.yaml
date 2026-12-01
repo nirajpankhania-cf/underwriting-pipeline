@@ -1,0 +1,31 @@
+# Git hooks that run on every `git commit`.
+# To activate: copy this file to the repo root as `.pre-commit-config.yaml`, then run `pre-commit install`.
+# Refresh hook versions with: pre-commit autoupdate
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: no-commit-to-branch        # main only changes through pull requests
+        args: [--branch, main]
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.8.6
+    hooks:
+      - id: ruff
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: forbid-env-file
+        name: never commit .env
+        entry: .env holds your Foundry key and must not be committed
+        language: fail
+        files: '(^|/)\.env$'
