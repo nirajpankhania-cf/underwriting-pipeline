@@ -55,7 +55,8 @@ _FIXTURE = _Fixture.model_validate_json(
 
 
 def _outward_code(postcode: str | None) -> str | None:
-    return postcode.split()[0] if postcode else None
+    parts = postcode.split() if postcode else []
+    return parts[0] if parts else None
 
 
 # Which intake value keys each mock provider. Hazard data is per postcode area, not per person.

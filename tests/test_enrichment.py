@@ -87,6 +87,9 @@ def test_lookup_omits_providers_with_no_data() -> None:
     anonymous = with_applicant(PRIYA, full_name=None)
     assert {r.source for r in lookup_records(anonymous)} == {"location_hazard"}
 
+    blank_postcode = with_applicant(PRIYA, postcode="  ")
+    assert {r.source for r in lookup_records(blank_postcode)} == {"claims_history", "credit_band"}
+
 
 def test_summarises_looked_up_records_in_one_call(fake_model_name: None) -> None:
     client = FakeClient(CANNED_REPLY)
