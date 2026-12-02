@@ -44,6 +44,17 @@ class PolicyRequest(Section):
     annual_mileage: int | None = Field(default=None, ge=0)
 
 
+INTAKE_FIELDS: tuple[str, ...] = tuple(
+    f"{section}.{name}"
+    for section, model in (
+        ("applicant", Applicant),
+        ("vehicle", Vehicle),
+        ("policy", PolicyRequest),
+    )
+    for name in model.model_fields
+)
+
+
 class IntakeOutput(Section):
     applicant: Applicant
     vehicle: Vehicle
@@ -53,16 +64,7 @@ class IntakeOutput(Section):
     @field_validator("missing_fields")
     @classmethod
     def known_and_unique(cls, names: list[str]) -> list[str]:
-        known = {
-            f"{section}.{name}"
-            for section, model in (
-                ("applicant", Applicant),
-                ("vehicle", Vehicle),
-                ("policy", PolicyRequest),
-            )
-            for name in model.model_fields
-        }
-        unknown = sorted(set(names) - known)
+        unknown = sorted(set(names) - set(INTAKE_FIELDS))
         if unknown:
             raise ValueError(f"unknown field names in missing_fields: {unknown}")
         if len(set(names)) != len(names):
