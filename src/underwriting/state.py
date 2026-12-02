@@ -14,7 +14,7 @@ STAGES: tuple[Stage, ...] = get_args(Stage)
 
 
 class Section(BaseModel):
-    """An agent's output, written once to its section of the case record."""
+    """A write-once part of the case record."""
 
     model_config = ConfigDict(frozen=True)
 
