@@ -40,4 +40,8 @@ jobs:
 
       # Fake LLM client only: no Foundry credentials are needed or stored here.
       - name: Tests
-        run: pytest -v
+        run: pytest -v -m "not slow"
+
+      # Every slow test skips here (no key), and -rs lists each skip with its reason.
+      - name: Slow tests
+        run: pytest -m slow -rs

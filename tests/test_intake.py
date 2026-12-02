@@ -75,7 +75,8 @@ def test_rejects_reply_that_is_not_valid_intake(
         )
 
 
-@pytest.mark.live
+@pytest.mark.slow
+@pytest.mark.eval
 def test_live_model_normalises_the_application(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)

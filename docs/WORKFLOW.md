@@ -56,7 +56,7 @@ One branch has one purpose. A milestone is often several branches; the full list
 2. **Fresh context.** `/clear`. `CLAUDE.md` and `docs/PLAN.md` carry everything the agent needs, and a clean thread stops earlier work leaking into the next step.
 3. **State the goal.** `/pstack:poteto-mode` followed by the prompt from section 4. pstack picks a playbook from the goal.
 4. **Read its plan before it codes.** If it proposes anything beyond this branch's purpose, say no. This is the most common way the staged build gets lost.
-5. **Run it yourself.** `ruff check . && ruff format --check . && mypy && pytest`, plus `pytest -m live` when the branch has live tests. Read the live output: "reasonable" is your judgment, not the agent's.
+5. **Run it yourself.** `ruff check . && ruff format --check . && mypy && pytest`, plus `pytest -m slow` when the branch has live tests. Read the live output: "reasonable" is your judgment, not the agent's.
 6. **Read the diff.** `git diff main`. You have to explain this code in a PDF. If you cannot explain a line, ask the agent or have it simplified.
 7. **Screenshot** what section 5 lists, while it is on screen.
 8. **Commit.** The agent makes small commits on the branch as it goes, following the Git rules in `CLAUDE.md`. Check them with `git log --oneline main..` and make sure each message says what and why.

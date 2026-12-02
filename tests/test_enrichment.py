@@ -138,7 +138,8 @@ def test_rejects_reply_that_is_not_valid_enrichment(
     assert [entry.status for entry in read_trace(trace.path)] == ["invalid_output"] * 3
 
 
-@pytest.mark.live
+@pytest.mark.slow
+@pytest.mark.eval
 def test_live_model_summarises_priya_shah_records(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)

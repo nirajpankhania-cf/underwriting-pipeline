@@ -57,7 +57,8 @@ def test_enrichment_fixture_knows_every_applicant(case_id: str) -> None:
         assert sources == {"claims_history", "credit_band", "location_hazard"}
 
 
-@pytest.mark.live
+@pytest.mark.slow
+@pytest.mark.eval
 @pytest.mark.parametrize("case_id", list(EXPECTED))
 def test_live_case_reaches_its_expected_decision(case_id: str, tmp_path: Path) -> None:
     load_dotenv()
@@ -79,7 +80,8 @@ def test_live_case_reaches_its_expected_decision(case_id: str, tmp_path: Path) -
     assert all(entry.cost_usd is not None and entry.cost_usd > 0 for entry in entries)
 
 
-@pytest.mark.live
+@pytest.mark.slow
+@pytest.mark.eval
 def test_live_intake_reports_the_borderline_gaps(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)

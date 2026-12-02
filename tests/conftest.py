@@ -1,10 +1,24 @@
-"""Fixtures shared by the agent and llm tests."""
+"""Fixtures shared by the agent and llm tests, and the skip rule for paid tests."""
 
+import os
 from pathlib import Path
 
 import pytest
+from dotenv import load_dotenv
 
 from underwriting.tracing import StageTrace
+
+load_dotenv()  # so the eval skip below can see the key in .env
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Skip every eval test when no Foundry key is set, with the reason visible under -rs."""
+    if os.environ.get("ANTHROPIC_FOUNDRY_API_KEY"):
+        return
+    skip = pytest.mark.skip(reason="ANTHROPIC_FOUNDRY_API_KEY is not set")
+    for item in items:
+        if "eval" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture
