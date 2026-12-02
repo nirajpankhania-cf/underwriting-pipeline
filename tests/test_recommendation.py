@@ -4,6 +4,8 @@ import json
 from datetime import date
 
 import pytest
+from anthropic import AnthropicFoundry
+from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.recommendation import PROMPT_VERSION, run_recommendation
@@ -129,3 +131,17 @@ def test_trace_entry_is_ok_and_cites_the_findings_records(
     assert entry.error is None
     assert entry.source_ids == CITED_IDS
     assert entry.prompt_version == PROMPT_VERSION
+
+
+@pytest.mark.live
+def test_live_model_recommends_complete_case(trace: StageTrace) -> None:
+    load_dotenv()
+    client = AnthropicFoundry(max_retries=0)
+
+    output = run_recommendation(INPUT, client, trace)
+
+    print(output)
+    (entry,) = trace.entries
+    print(f"input_tokens={entry.input_tokens} output_tokens={entry.output_tokens}")
+    assert output.decision in {"approve", "deny", "refer"}
+    assert len(output.reasons) >= 1
