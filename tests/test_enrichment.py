@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.enrichment import lookup_records, run_enrichment
-from underwriting.llm import InvalidOutput
+from underwriting.llm import AgentFailure
 from underwriting.state import (
     Applicant,
     EnrichmentInput,
@@ -18,7 +18,7 @@ from underwriting.state import (
     PolicyRequest,
     Vehicle,
 )
-from underwriting.tracing import StageTrace
+from underwriting.tracing import StageTrace, read_trace
 
 PRIYA = IntakeOutput(
     applicant=Applicant(
@@ -132,8 +132,9 @@ def test_unknown_applicant_gets_no_records_and_model_is_told(
 def test_rejects_reply_that_is_not_valid_enrichment(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
-    with pytest.raises(InvalidOutput):
-        run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply), trace)
+    with pytest.raises(AgentFailure):
+        run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply, reply, reply), trace)
+    assert [entry.status for entry in read_trace(trace.path)] == ["invalid_output"] * 3
 
 
 @pytest.mark.live

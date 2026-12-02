@@ -34,7 +34,7 @@ Rules:
 def run_recommendation(
     data: RecommendationInput, client: LLMClient, trace: StageTrace
 ) -> RecommendationOutput:
-    """Decide one application from its intake, findings and risk. Raises InvalidOutput."""
+    """Decide one application from its intake, findings and risk. Raises AgentFailure."""
     user = {
         "intake": data.intake.model_dump(mode="json"),
         "findings": [finding.model_dump(mode="json") for finding in data.findings],

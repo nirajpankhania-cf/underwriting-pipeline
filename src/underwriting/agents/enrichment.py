@@ -6,9 +6,9 @@ from datetime import date
 from importlib.resources import files
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import InvalidOutput, LLMClient, call_llm
+from underwriting.llm import LLMClient, call_llm
 from underwriting.state import (
     Applicant,
     EnrichmentInput,
@@ -93,10 +93,21 @@ class _EnrichmentReply(BaseModel):
     findings: list[Finding]
     data_gaps: list[str]
 
+    @model_validator(mode="after")
+    def findings_cite_looked_up_records(self, info: ValidationInfo) -> "_EnrichmentReply":
+        """Part of the gate: a finding may only cite a record this call looked up."""
+        known = set(info.context["record_ids"]) if info.context else set()
+        cited = {rid for finding in self.findings for rid in finding.source_ids}
+        unknown = sorted(cited - known)
+        if unknown:
+            raise ValueError(f"findings cite record_ids that were not looked up: {unknown}")
+        return self
+
 
 def run_enrichment(data: EnrichmentInput, client: LLMClient, trace: StageTrace) -> EnrichmentOutput:
-    """Look up records, then one model call for findings and gaps. Raises InvalidOutput."""
+    """Look up records, then one model call for findings and gaps. Raises AgentFailure."""
     records = lookup_records(data.intake)
+    record_ids = [record.record_id for record in records]
     found = {record.source for record in records}
     user = {
         "intake": data.intake.model_dump(mode="json"),
@@ -111,11 +122,9 @@ def run_enrichment(data: EnrichmentInput, client: LLMClient, trace: StageTrace) 
         max_tokens=1024,
         trace=trace,
         prompt_version=PROMPT_VERSION,
-        source_ids=[record.record_id for record in records],
+        source_ids=record_ids,
+        context={"record_ids": record_ids},
     )
-    try:
-        return EnrichmentOutput(
-            records=records, findings=result.output.findings, data_gaps=result.output.data_gaps
-        )
-    except ValidationError as exc:
-        raise InvalidOutput(str(exc)) from exc
+    return EnrichmentOutput(
+        records=records, findings=result.output.findings, data_gaps=result.output.data_gaps
+    )
