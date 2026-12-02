@@ -1,0 +1,23 @@
+"""Print tokens, cost and latency per agent and per case from trace files, next to the budget.
+
+Usage: python scripts/cost_report.py [trace.jsonl or directory ...]   (default: traces/)
+"""
+
+import argparse
+from pathlib import Path
+
+from underwriting.cost_report import load_summaries, print_report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("paths", nargs="*", type=Path, default=[Path("traces")])
+    args = parser.parse_args()
+    files = [f for p in args.paths for f in (sorted(p.glob("*.jsonl")) if p.is_dir() else [p])]
+    if not files:
+        parser.error("no trace files found")
+    print_report(load_summaries(files))
+
+
+if __name__ == "__main__":
+    main()
