@@ -103,7 +103,7 @@ def run_case(
             decision=record.decision,
             total_duration_ms=_elapsed_ms(started),
             total_tokens=sum(trace.tokens_used() for trace in run.traces),
-            total_cost_usd=None,
+            total_cost_usd=_total_cost(run.traces),
         )
     return record
 
@@ -132,7 +132,12 @@ def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> I
             raise
         record.stage_status[stage] = "ok"
         _save(record, run.cases_dir)
-        log.info("stage_completed", duration_ms=_elapsed_ms(started), tokens=trace.tokens_used())
+        log.info(
+            "stage_completed",
+            duration_ms=_elapsed_ms(started),
+            tokens=trace.tokens_used(),
+            cost_usd=trace.cost_usd(),
+        )
 
 
 def _written(section: T | None) -> T:
@@ -151,6 +156,11 @@ def _checked(risk: RiskOutput) -> RiskOutput:
     if not 0 <= risk.overall_score <= 100:
         raise ValueError(f"risk overall_score {risk.overall_score} is outside 0 to 100")
     return risk
+
+
+def _total_cost(traces: list[StageTrace]) -> float | None:
+    priced = [cost for trace in traces if (cost := trace.cost_usd()) is not None]
+    return sum(priced) if priced else None
 
 
 def _save(record: CaseRecord, cases_dir: Path) -> None:

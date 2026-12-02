@@ -11,6 +11,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from underwriting.costs import cost_usd
+
 Status = Literal["ok", "timeout", "invalid_output", "error"]
 Env = Literal["ci", "local-live", "local-fake"]
 
@@ -31,7 +33,7 @@ class TraceEntry(BaseModel):
     tokens_used: int
     input_tokens: int
     output_tokens: int
-    cost_usd: float | None  # None until the Milestone 5 price config exists
+    cost_usd: float | None  # None when the model has no price in costs.py
     attempt: int
     status: Status
     error: str | None
@@ -100,7 +102,7 @@ class StageTrace:
                 tokens_used=span.input_tokens + span.output_tokens,
                 input_tokens=span.input_tokens,
                 output_tokens=span.output_tokens,
-                cost_usd=None,
+                cost_usd=cost_usd(model, span.input_tokens, span.output_tokens),
                 attempt=attempt,
                 status=span.status,
                 error=span.error,
@@ -116,6 +118,11 @@ class StageTrace:
 
     def tokens_used(self) -> int:
         return sum(entry.tokens_used for entry in self.entries)
+
+    def cost_usd(self) -> float | None:
+        """Every attempt's cost added up, or None when none of them was priced."""
+        priced = [entry.cost_usd for entry in self.entries if entry.cost_usd is not None]
+        return sum(priced) if priced else None
 
 
 def read_trace(path: Path) -> list[TraceEntry]:

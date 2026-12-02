@@ -272,3 +272,17 @@ def test_print_trace_shows_all_four_steps(
     assert "recommendation / recommendation_agent (attempt 1)" in out
     assert out.count("status=ok") == 4
     assert out.count("tokens in/out/total=100/40/140") == 4
+
+
+def test_priced_model_fills_cost_usd_on_every_entry_and_the_case_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")  # $8 / $40 per million tokens
+    per_call = 100 * 8 / 1e6 + 40 * 40 / 1e6
+
+    _, events = run(tmp_path, FakeClient(*REPLIES, input_tokens=100, output_tokens=40))
+
+    assert [entry["cost_usd"] for entry in read_entries(tmp_path)] == pytest.approx([per_call] * 4)
+    completed = [e for e in events if e["event"] == "stage_completed"]
+    assert [e["cost_usd"] for e in completed] == pytest.approx([per_call] * 4)
+    assert events[-1]["total_cost_usd"] == pytest.approx(4 * per_call)
