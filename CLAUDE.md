@@ -8,7 +8,7 @@ The working method and per-milestone prompts are in `docs/WORKFLOW.md`.
 
 ## Current milestone
 
-**Milestone 4: add risk scoring to the pipeline, then recommendation.** (Update this line when a milestone is merged.)
+**Milestone 5: three live cases and the cost report.** (Update this line when a milestone is merged.)
 
 Work on the current milestone only. Do not build ahead: the assignment is graded on a staged build,
 and the git history is the evidence. If a task needs something from a later milestone, stop and say so.
