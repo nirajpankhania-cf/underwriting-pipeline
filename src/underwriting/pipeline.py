@@ -1,6 +1,7 @@
 """Orchestrator: runs the agents in a fixed order through the case record.
 
-The order so far is intake, enrichment, then risk scoring.
+The order is intake, enrichment, risk scoring, then recommendation. After the last stage the
+orchestrator alone copies the recommendation's decision onto the record and completes the case.
 
 Only this module reads or writes the record. Each stage gets a typed input holding
 just the sections it may read, and its output is written to its own section once.
@@ -20,9 +21,18 @@ from structlog.contextvars import bound_contextvars
 
 from underwriting.agents.enrichment import run_enrichment
 from underwriting.agents.intake import run_intake
+from underwriting.agents.recommendation import run_recommendation
 from underwriting.agents.risk_scoring import run_risk_scoring
 from underwriting.llm import InvalidOutput, LLMClient, detect_env
-from underwriting.state import CaseRecord, EnrichmentInput, IntakeInput, RiskScoringInput, Stage
+from underwriting.state import (
+    CaseRecord,
+    EnrichmentInput,
+    IntakeInput,
+    RecommendationInput,
+    RiskOutput,
+    RiskScoringInput,
+    Stage,
+)
 from underwriting.tracing import Env, StageTrace
 
 log = structlog.get_logger()
@@ -49,7 +59,7 @@ def run_case(
     cases_dir: Path,
     traces_dir: Path,
 ) -> CaseRecord:
-    """Run intake, enrichment, then risk scoring for one application and return the record."""
+    """Run all four stages for one application and return the completed record."""
     run = Run(client, cases_dir, traces_dir, detect_env(client))
     record = CaseRecord(
         case_id=case_id,
@@ -76,6 +86,18 @@ def run_case(
             )
             record.risk = run_risk_scoring(risk_data, run.client, trace)
 
+        reads = ["intake", "enrichment.findings", "risk"]  # docs/DESIGN.md reads table
+        with _stage(run, record, "recommendation", reads=reads) as trace:
+            recommendation_data = RecommendationInput(
+                intake=_written(record.intake),
+                findings=_written(record.enrichment).findings,
+                risk=_checked(_written(record.risk)),
+            )
+            record.recommendation = run_recommendation(recommendation_data, run.client, trace)
+
+        record.decision = _written(record.recommendation).decision
+        record.status = "completed"
+        _save(record, run.cases_dir)
         log.info(
             "case_completed",
             decision=record.decision,
@@ -118,6 +140,17 @@ def _written(section: T | None) -> T:
     if section is None:
         raise RuntimeError("upstream section has not been written")
     return section
+
+
+def _checked(risk: RiskOutput) -> RiskOutput:
+    """Second lock on the risk score (docs/PLAN.md section 2).
+
+    Pydantic already rejects an out-of-range score at the gate, so this looks redundant.
+    It stays: the guardrail is code in the orchestrator, not a prompt.
+    """
+    if not 0 <= risk.overall_score <= 100:
+        raise ValueError(f"risk overall_score {risk.overall_score} is outside 0 to 100")
+    return risk
 
 
 def _save(record: CaseRecord, cases_dir: Path) -> None:
