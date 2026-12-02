@@ -4,6 +4,8 @@ import json
 from datetime import date
 
 import pytest
+from anthropic import AnthropicFoundry
+from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.intake import run_intake
@@ -65,3 +67,17 @@ def test_normalises_application_from_one_call(fake_model_name: None) -> None:
 def test_rejects_reply_that_is_not_valid_intake(fake_model_name: None, reply: str) -> None:
     with pytest.raises(InvalidOutput):
         run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply))
+
+
+@pytest.mark.live
+def test_live_model_normalises_the_application() -> None:
+    load_dotenv()
+    client = AnthropicFoundry(max_retries=0)
+
+    output = run_intake(IntakeInput(raw_application=APPLICATION), client)
+
+    print(output)
+    assert output.applicant.full_name == "Priya Shah"
+    assert output.vehicle.make == "Toyota"
+    assert output.policy.coverage == "comprehensive"
+    assert "policy.annual_mileage" in output.missing_fields
