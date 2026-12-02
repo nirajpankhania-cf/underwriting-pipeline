@@ -51,6 +51,9 @@ include = ["src", "tests", "scripts"]
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.11"
+# Zed runs basedpyright, which reads this table too but defaults to a stricter mode. Pinning
+# the mode keeps the editor, the command line and CI reporting the same thing.
+typeCheckingMode = "standard"
 
 [tool.mypy]
 files = ["src"]
