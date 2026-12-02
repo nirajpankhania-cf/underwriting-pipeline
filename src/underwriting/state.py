@@ -1,0 +1,183 @@
+"""Case record and per-agent input and output models. See docs/DESIGN.md."""
+
+from datetime import date, datetime
+from typing import Any, Literal, get_args
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+Decision = Literal["approve", "deny", "refer"]
+Stage = Literal["intake", "enrichment", "risk_scoring", "recommendation"]
+StageStatus = Literal["pending", "ok", "failed", "skipped"]
+CaseStatus = Literal["in_progress", "completed", "escalated"]
+
+STAGES: tuple[Stage, ...] = get_args(Stage)
+
+
+class Section(BaseModel):
+    """A write-once part of the case record."""
+
+    model_config = ConfigDict(frozen=True)
+
+
+class AgentInput(BaseModel):
+    """What one agent may read. Extra sections are rejected."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Applicant(Section):
+    full_name: str | None = None
+    date_of_birth: date | None = None
+    licence_years: int | None = Field(default=None, ge=0)
+    postcode: str | None = None
+
+
+class Vehicle(Section):
+    make: str | None = None
+    model: str | None = None
+    year: int | None = Field(default=None, ge=1900)
+    estimated_value: float | None = Field(default=None, ge=0)
+
+
+class PolicyRequest(Section):
+    coverage: Literal["third_party", "third_party_fire_theft", "comprehensive"] | None = None
+    annual_mileage: int | None = Field(default=None, ge=0)
+
+
+class IntakeOutput(Section):
+    applicant: Applicant
+    vehicle: Vehicle
+    policy: PolicyRequest
+    missing_fields: list[str]
+
+    @field_validator("missing_fields")
+    @classmethod
+    def known_and_unique(cls, names: list[str]) -> list[str]:
+        known = {
+            f"{section}.{name}"
+            for section, model in (
+                ("applicant", Applicant),
+                ("vehicle", Vehicle),
+                ("policy", PolicyRequest),
+            )
+            for name in model.model_fields
+        }
+        unknown = sorted(set(names) - known)
+        if unknown:
+            raise ValueError(f"unknown field names in missing_fields: {unknown}")
+        if len(set(names)) != len(names):
+            raise ValueError("missing_fields contains duplicates")
+        return names
+
+
+class EnrichmentRecord(Section):
+    source: str
+    record_id: str
+    fixture_version: str
+    as_of: date
+    data: dict[str, Any]
+
+
+class Finding(Section):
+    text: str = Field(min_length=1)
+    source_ids: list[str] = Field(min_length=1)
+
+
+class EnrichmentOutput(Section):
+    records: list[EnrichmentRecord]
+    findings: list[Finding]
+    data_gaps: list[str]
+
+    @model_validator(mode="after")
+    def findings_cite_known_records(self) -> "EnrichmentOutput":
+        ids = [record.record_id for record in self.records]
+        if len(set(ids)) != len(ids):
+            raise ValueError("duplicate record_id in records")
+        cited = {source_id for finding in self.findings for source_id in finding.source_ids}
+        unknown = sorted(cited - set(ids))
+        if unknown:
+            raise ValueError(f"findings cite record_ids not in records: {unknown}")
+        return self
+
+
+class RiskFactor(Section):
+    name: str
+    score: int = Field(ge=0, le=100)
+    note: str
+
+
+class RiskOutput(Section):
+    factors: list[RiskFactor] = Field(min_length=1)
+    overall_score: int = Field(ge=0, le=100)
+    rationale: str = Field(min_length=1)
+
+
+class RecommendationOutput(Section):
+    decision: Decision
+    reasons: list[str] = Field(min_length=1)
+    conditions: list[str] = []
+
+
+class IntakeInput(AgentInput):
+    raw_application: dict[str, Any]
+
+
+class EnrichmentInput(AgentInput):
+    intake: IntakeOutput
+
+
+class RiskScoringInput(AgentInput):
+    intake: IntakeOutput
+    enrichment: EnrichmentOutput
+
+
+class RecommendationInput(AgentInput):
+    intake: IntakeOutput
+    findings: list[Finding]
+    risk: RiskOutput
+
+
+class Escalation(Section):
+    failed_stage: Stage
+    error: str
+    attempts: int = Field(ge=1)
+
+
+def _all_pending() -> dict[Stage, StageStatus]:
+    return {stage: "pending" for stage in STAGES}
+
+
+class CaseRecord(BaseModel):
+    """One application's full state. Only the orchestrator reads or writes it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    case_id: str
+    trace_id: str
+    created_at: datetime
+    schema_version: int = 1
+    raw_application: dict[str, Any]
+    status: CaseStatus = "in_progress"
+    stage_status: dict[Stage, StageStatus] = Field(default_factory=_all_pending)
+    intake: IntakeOutput | None = None
+    enrichment: EnrichmentOutput | None = None
+    risk: RiskOutput | None = None
+    recommendation: RecommendationOutput | None = None
+    decision: Decision | None = None
+    escalation: Escalation | None = None
+
+    @model_validator(mode="after")
+    def guardrails(self) -> "CaseRecord":
+        if set(self.stage_status) != set(STAGES):
+            raise ValueError("stage_status must contain exactly the four stages")
+        if self.status == "escalated" and (self.escalation is None or self.decision != "refer"):
+            raise ValueError("an escalated case needs an escalation block and decision refer")
+        if self.escalation is not None and self.status != "escalated":
+            raise ValueError("an escalation block requires status escalated")
+        if self.decision in ("approve", "deny") and (
+            self.recommendation is None or self.recommendation.decision != self.decision
+        ):
+            raise ValueError("approve or deny must match a recommendation section")
+        if self.status == "completed" and (self.recommendation is None or self.decision is None):
+            raise ValueError("a completed case needs a recommendation section and a decision")
+        return self
