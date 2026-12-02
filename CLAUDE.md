@@ -27,6 +27,7 @@ pytest -m live              # live tests against Foundry; local only, costs toke
 1. Before changing any file, run `git branch --show-current`. If it says `main`, stop and ask for a branch. Never commit to `main`.
 2. One branch, one purpose. Branch names follow `docs/PLAN.md` section 10 (for example `m2-intake-agent`). If the task grows a second purpose, say so; it gets its own branch.
 3. Commits are small and each leaves `pytest` passing. Message: `m<N>: <imperative summary>`, with a body explaining why when it is not obvious.
+   Branches after Milestone 7 use their purpose as the prefix instead (`rename:`, `docs:`, `tests:`).
 4. Stage files by name. Never `git add -A` or `git add .`. Show `git status` and `git diff --staged` before committing.
 5. Never use `--no-verify`, never force-push, never amend or rebase commits that have been pushed.
 6. Do not push, open pull requests, or merge. Niraj does those after reading the diff.

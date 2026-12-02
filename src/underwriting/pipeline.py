@@ -21,10 +21,10 @@ from uuid import uuid4
 import structlog
 from structlog.contextvars import bound_contextvars
 
-from underwriting.agents.enrichment import run_enrichment
-from underwriting.agents.intake import run_intake
-from underwriting.agents.recommendation import run_recommendation
-from underwriting.agents.risk_scoring import run_risk_scoring
+from underwriting.agents.enrichment import enrichment_agent
+from underwriting.agents.intake import intake_agent
+from underwriting.agents.recommendation import recommendation_agent
+from underwriting.agents.risk_scoring import risk_scoring_agent
 from underwriting.llm import AgentFailure, LLMClient, detect_env
 from underwriting.state import (
     STAGES,
@@ -96,17 +96,17 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
     """The fixed chain. Each stage reads earlier sections and writes its own once."""
     with _stage(run, record, "intake", reads=["raw_application"]) as trace:
         data = IntakeInput(raw_application=record.raw_application)
-        record.intake = run_intake(data, run.client, trace)
+        record.intake = intake_agent(data, run.client, trace)
 
     with _stage(run, record, "enrichment", reads=["intake"]) as trace:
         enrichment_data = EnrichmentInput(intake=_written(record.intake))
-        record.enrichment = run_enrichment(enrichment_data, run.client, trace)
+        record.enrichment = enrichment_agent(enrichment_data, run.client, trace)
 
     with _stage(run, record, "risk_scoring", reads=["intake", "enrichment"]) as trace:
         risk_data = RiskScoringInput(
             intake=_written(record.intake), enrichment=_written(record.enrichment)
         )
-        record.risk = run_risk_scoring(risk_data, run.client, trace)
+        record.risk = risk_scoring_agent(risk_data, run.client, trace)
 
     reads = ["intake", "enrichment.findings", "risk"]  # docs/DESIGN.md reads table
     with _stage(run, record, "recommendation", reads=reads) as trace:
@@ -115,7 +115,7 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
             findings=_written(record.enrichment).findings,
             risk=_checked(_written(record.risk)),
         )
-        record.recommendation = run_recommendation(recommendation_data, run.client, trace)
+        record.recommendation = recommendation_agent(recommendation_data, run.client, trace)
 
 
 @contextmanager

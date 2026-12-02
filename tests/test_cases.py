@@ -7,7 +7,7 @@ from anthropic import AnthropicFoundry
 from dotenv import load_dotenv
 
 from underwriting.agents.enrichment import lookup_records
-from underwriting.agents.intake import run_intake
+from underwriting.agents.intake import intake_agent
 from underwriting.cases import load_cases
 from underwriting.pipeline import run_case
 from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
@@ -85,7 +85,7 @@ def test_live_intake_reports_the_borderline_gaps(trace: StageTrace) -> None:
     client = AnthropicFoundry(max_retries=0)
     application = load_cases()["borderline"].application
 
-    output = run_intake(IntakeInput(raw_application=application), client, trace)
+    output = intake_agent(IntakeInput(raw_application=application), client, trace)
 
     print(output)
     assert "applicant.licence_years" in output.missing_fields

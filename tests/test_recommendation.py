@@ -1,4 +1,4 @@
-"""run_recommendation decides a hand-written intake, findings and risk triple in one model call."""
+"""recommendation_agent decides a hand-written intake, findings and risk triple in one call."""
 
 import json
 from datetime import date
@@ -8,7 +8,7 @@ from anthropic import AnthropicFoundry
 from dotenv import load_dotenv
 from fakes import FakeClient
 
-from underwriting.agents.recommendation import PROMPT_VERSION, run_recommendation
+from underwriting.agents.recommendation import PROMPT_VERSION, recommendation_agent
 from underwriting.llm import AgentFailure
 from underwriting.state import (
     Applicant,
@@ -82,7 +82,7 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_recommends_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
     client = FakeClient(CANNED_REPLY)
 
-    output = run_recommendation(INPUT, client, trace)
+    output = recommendation_agent(INPUT, client, trace)
 
     assert output == EXPECTED
     assert len(client.calls) == 1
@@ -109,11 +109,11 @@ def test_rejects_reply_that_is_not_valid_recommendation(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
     with pytest.raises(AgentFailure):
-        run_recommendation(INPUT, FakeClient(reply, reply, reply), trace)
+        recommendation_agent(INPUT, FakeClient(reply, reply, reply), trace)
 
 
 def test_missing_field_forces_refer(fake_model_name: None, trace: StageTrace) -> None:
-    output = run_recommendation(INCOMPLETE_INPUT, FakeClient(CANNED_REPLY), trace)
+    output = recommendation_agent(INCOMPLETE_INPUT, FakeClient(CANNED_REPLY), trace)
 
     assert output.decision == "refer"
     assert output.reasons[:2] == EXPECTED.reasons
@@ -124,7 +124,7 @@ def test_missing_field_forces_refer(fake_model_name: None, trace: StageTrace) ->
 def test_trace_entry_is_ok_and_cites_the_findings_records(
     fake_model_name: None, trace: StageTrace
 ) -> None:
-    run_recommendation(INPUT, FakeClient(CANNED_REPLY), trace)
+    recommendation_agent(INPUT, FakeClient(CANNED_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
     assert entry.status == "ok"
@@ -138,7 +138,7 @@ def test_live_model_recommends_complete_case(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)
 
-    output = run_recommendation(INPUT, client, trace)
+    output = recommendation_agent(INPUT, client, trace)
 
     print(output)
     (entry,) = trace.entries

@@ -1,4 +1,4 @@
-"""run_enrichment looks up mock provider records in code, then one model call summarises them."""
+"""enrichment_agent looks up mock provider records in code, then one model call summarises them."""
 
 import json
 from datetime import date
@@ -8,7 +8,7 @@ from anthropic import AnthropicFoundry
 from dotenv import load_dotenv
 from fakes import FakeClient
 
-from underwriting.agents.enrichment import lookup_records, run_enrichment
+from underwriting.agents.enrichment import enrichment_agent, lookup_records
 from underwriting.llm import AgentFailure
 from underwriting.state import (
     Applicant,
@@ -95,7 +95,7 @@ def test_lookup_omits_providers_with_no_data() -> None:
 def test_summarises_looked_up_records_in_one_call(fake_model_name: None, trace: StageTrace) -> None:
     client = FakeClient(CANNED_REPLY)
 
-    output = run_enrichment(EnrichmentInput(intake=PRIYA), client, trace)
+    output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
     assert {r.source: r.record_id for r in output.records} == PRIYA_RECORD_IDS
     assert output.findings == [
@@ -115,7 +115,7 @@ def test_unknown_applicant_gets_no_records_and_model_is_told(
     client = FakeClient(NO_RECORDS_REPLY)
     nobody = with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 
-    output = run_enrichment(EnrichmentInput(intake=nobody), client, trace)
+    output = enrichment_agent(EnrichmentInput(intake=nobody), client, trace)
 
     assert output.records == []
     assert output.findings == []
@@ -133,7 +133,7 @@ def test_rejects_reply_that_is_not_valid_enrichment(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
     with pytest.raises(AgentFailure):
-        run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply, reply, reply), trace)
+        enrichment_agent(EnrichmentInput(intake=PRIYA), FakeClient(reply, reply, reply), trace)
     assert [entry.status for entry in read_trace(trace.path)] == ["invalid_output"] * 3
 
 
@@ -142,7 +142,7 @@ def test_live_model_summarises_priya_shah_records(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)
 
-    output = run_enrichment(EnrichmentInput(intake=PRIYA), client, trace)
+    output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
     print(output)
     assert len(output.findings) >= 1

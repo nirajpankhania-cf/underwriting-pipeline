@@ -1,4 +1,4 @@
-"""run_risk_scoring scores a hand-written intake and enrichment pair through one model call."""
+"""risk_scoring_agent scores a hand-written intake and enrichment pair through one model call."""
 
 import json
 from datetime import date
@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from fakes import FakeClient
 from test_enrichment import PRIYA
 
-from underwriting.agents.risk_scoring import PROMPT_VERSION, run_risk_scoring
+from underwriting.agents.risk_scoring import PROMPT_VERSION, risk_scoring_agent
 from underwriting.llm import AgentFailure
 from underwriting.state import (
     EnrichmentOutput,
@@ -82,7 +82,7 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_scores_input_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
     client = FakeClient(CANNED_REPLY)
 
-    output = run_risk_scoring(INPUT, client, trace)
+    output = risk_scoring_agent(INPUT, client, trace)
 
     assert output == EXPECTED
     assert len(client.calls) == 1
@@ -103,11 +103,11 @@ def test_rejects_reply_that_is_not_valid_risk_output(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
     with pytest.raises(AgentFailure):
-        run_risk_scoring(INPUT, FakeClient(reply, reply, reply), trace)
+        risk_scoring_agent(INPUT, FakeClient(reply, reply, reply), trace)
 
 
 def test_trace_entry_is_ok_and_cites_the_records(fake_model_name: None, trace: StageTrace) -> None:
-    run_risk_scoring(INPUT, FakeClient(CANNED_REPLY), trace)
+    risk_scoring_agent(INPUT, FakeClient(CANNED_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
     assert entry.status == "ok"
@@ -121,7 +121,7 @@ def test_live_model_scores_priya_shah(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)
 
-    output = run_risk_scoring(INPUT, client, trace)
+    output = risk_scoring_agent(INPUT, client, trace)
 
     print(output)
     assert 0 <= output.overall_score <= 100

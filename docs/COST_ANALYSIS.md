@@ -77,7 +77,7 @@ My threshold for an interactive quote form is about ten seconds, which is alread
 
 Cost does not change with concurrency; only time does. The conclusion turns on latency, as expected: sequential processing of a thousand cases would fill most of a night, while ten concurrent workers finish inside half an hour. The limit on concurrency is the Foundry rate limit for the deployment, not the code. In the integration pattern this is a queue: cases are placed on it as they arrive, a fixed number of workers pull from it at a rate the deployment can sustain, and the total run time is the queue length times the mean case time divided by the number of workers.
 
-Retries change the arithmetic at the margin. A retried stage is billed twice and waits for the backoff, so the Milestone 6 worst case for one case is three attempts at the risk scoring stage, roughly $0.17 and an extra 20 s. The timed-out attempt in the first borderline run cost nothing because no tokens were returned, which is the common case for a timeout.
+Retries change the arithmetic at the margin. A retried stage is billed twice and waits for the backoff, so the Milestone 6 worst case for one case is three attempts at the risk scoring stage, roughly $0.17 and an extra 20 s. A timed-out attempt returns no tokens, so it costs nothing but the wait. The worst case above therefore assumes replies that failed the gate, not timeouts. None of the three committed traces contains a retry, so these figures are arithmetic from the prices, not measurements.
 
 ## Could any step run in parallel
 
