@@ -44,6 +44,8 @@ Cost per case is input tokens times the input price plus output tokens times the
 |---|---|---|---|---|---|---|
 | intake | 700 / 400 | 5 s | from prices | | | |
 | enrichment | 900 / 500 | 5 s | from prices | | | |
-| risk scoring | 1,200 / 600 | 5 s | from prices | | | |
+| risk scoring | 1,200 / 1,000 | 5 s | from prices | | | |
 | recommendation | 1,200 / 500 | 5 s | from prices | | | |
-| **Per case** | **4,000 / 2,000** | **20 s** | from prices | | | |
+| **Per case** | **4,000 / 2,400** | **20 s** | from prices | | | |
+
+**Revision, 2 December 2026 (Milestone 2, risk scoring).** The risk scoring output budget was 600 tokens. The first live run of the agent was cut off at a 1,024-token cap, and the second, with a prompt that limits the reply to three to five factors with one-sentence notes, was billed 658 output tokens for about 1,175 characters of JSON. On this Foundry deployment, billed output tokens run at roughly twice what the visible text suggests. Rather than squeeze the notes and rationale that make the score reviewable, the output budget is raised to 1,000 and the per-case output total to 2,400. The code cap for the agent is 2,048 tokens; it only stops a runaway reply, and the budget is what the cost report measures against.
