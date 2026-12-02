@@ -33,7 +33,7 @@ Rules:
 
 
 def run_intake(data: IntakeInput, client: LLMClient, trace: StageTrace) -> IntakeOutput:
-    """Normalise one raw application. Raises InvalidOutput if the reply does not fit."""
+    """Normalise one raw application. Raises AgentFailure if no reply fits."""
     result = call_llm(
         client,
         system=SYSTEM_PROMPT,

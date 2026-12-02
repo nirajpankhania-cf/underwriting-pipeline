@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.intake import run_intake
-from underwriting.llm import InvalidOutput
+from underwriting.llm import AgentFailure
 from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
 from underwriting.tracing import StageTrace
 
@@ -68,8 +68,8 @@ def test_normalises_application_from_one_call(fake_model_name: None, trace: Stag
 def test_rejects_reply_that_is_not_valid_intake(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
-    with pytest.raises(InvalidOutput):
-        run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply), trace)
+    with pytest.raises(AgentFailure):
+        run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply, reply, reply), trace)
 
 
 @pytest.mark.live

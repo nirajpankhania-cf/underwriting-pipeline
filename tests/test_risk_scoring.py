@@ -10,7 +10,7 @@ from fakes import FakeClient
 from test_enrichment import PRIYA
 
 from underwriting.agents.risk_scoring import PROMPT_VERSION, run_risk_scoring
-from underwriting.llm import InvalidOutput
+from underwriting.llm import AgentFailure
 from underwriting.state import (
     EnrichmentOutput,
     EnrichmentRecord,
@@ -102,8 +102,8 @@ def test_scores_input_from_one_call(fake_model_name: None, trace: StageTrace) ->
 def test_rejects_reply_that_is_not_valid_risk_output(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
-    with pytest.raises(InvalidOutput):
-        run_risk_scoring(INPUT, FakeClient(reply), trace)
+    with pytest.raises(AgentFailure):
+        run_risk_scoring(INPUT, FakeClient(reply, reply, reply), trace)
 
 
 def test_trace_entry_is_ok_and_cites_the_records(fake_model_name: None, trace: StageTrace) -> None:

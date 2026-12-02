@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.recommendation import PROMPT_VERSION, run_recommendation
-from underwriting.llm import InvalidOutput
+from underwriting.llm import AgentFailure
 from underwriting.state import (
     Applicant,
     Finding,
@@ -108,8 +108,8 @@ def test_recommends_from_one_call(fake_model_name: None, trace: StageTrace) -> N
 def test_rejects_reply_that_is_not_valid_recommendation(
     fake_model_name: None, trace: StageTrace, reply: str
 ) -> None:
-    with pytest.raises(InvalidOutput):
-        run_recommendation(INPUT, FakeClient(reply), trace)
+    with pytest.raises(AgentFailure):
+        run_recommendation(INPUT, FakeClient(reply, reply, reply), trace)
 
 
 def test_missing_field_forces_refer(fake_model_name: None, trace: StageTrace) -> None:

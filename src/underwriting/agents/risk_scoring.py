@@ -30,7 +30,7 @@ Rules:
 
 
 def run_risk_scoring(data: RiskScoringInput, client: LLMClient, trace: StageTrace) -> RiskOutput:
-    """Score one application from its intake and enrichment. Raises InvalidOutput."""
+    """Score one application from its intake and enrichment. Raises AgentFailure."""
     user = {
         "intake": data.intake.model_dump(mode="json"),
         "enrichment": data.enrichment.model_dump(mode="json"),

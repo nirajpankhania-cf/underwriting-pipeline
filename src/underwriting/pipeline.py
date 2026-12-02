@@ -2,13 +2,15 @@
 
 The order is intake, enrichment, risk scoring, then recommendation. After the last stage the
 orchestrator alone copies the recommendation's decision onto the record and completes the case.
+If a stage fails after its retries, the orchestrator refers the case to a human and runs nothing
+further: no score is invented and the recommendation agent is never called.
 
 Only this module reads or writes the record. Each stage gets a typed input holding
 just the sections it may read, and its output is written to its own section once.
 """
 
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,10 +25,12 @@ from underwriting.agents.enrichment import run_enrichment
 from underwriting.agents.intake import run_intake
 from underwriting.agents.recommendation import run_recommendation
 from underwriting.agents.risk_scoring import run_risk_scoring
-from underwriting.llm import InvalidOutput, LLMClient, detect_env
+from underwriting.llm import AgentFailure, LLMClient, detect_env
 from underwriting.state import (
+    STAGES,
     CaseRecord,
     EnrichmentInput,
+    Escalation,
     IntakeInput,
     RecommendationInput,
     RiskOutput,
@@ -59,7 +63,7 @@ def run_case(
     cases_dir: Path,
     traces_dir: Path,
 ) -> CaseRecord:
-    """Run all four stages for one application and return the completed record."""
+    """Run the four stages for one application and return the completed or escalated record."""
     run = Run(client, cases_dir, traces_dir, detect_env(client))
     record = CaseRecord(
         case_id=case_id,
@@ -71,41 +75,47 @@ def run_case(
     with bound_contextvars(case_id=case_id, trace_id=record.trace_id):
         log.info("case_started")
         _save(record, run.cases_dir)
-
-        with _stage(run, record, "intake", reads=["raw_application"]) as trace:
-            data = IntakeInput(raw_application=record.raw_application)
-            record.intake = run_intake(data, run.client, trace)
-
-        with _stage(run, record, "enrichment", reads=["intake"]) as trace:
-            enrichment_data = EnrichmentInput(intake=_written(record.intake))
-            record.enrichment = run_enrichment(enrichment_data, run.client, trace)
-
-        with _stage(run, record, "risk_scoring", reads=["intake", "enrichment"]) as trace:
-            risk_data = RiskScoringInput(
-                intake=_written(record.intake), enrichment=_written(record.enrichment)
+        # An escalated case is a normal exit: _stage has already referred it, saved it and
+        # logged it, and the stages after the failed one never ran.
+        with suppress(AgentFailure):
+            _run_stages(run, record)
+            record.decision = _written(record.recommendation).decision
+            record.status = "completed"
+            _save(record, run.cases_dir)
+            log.info(
+                "case_completed",
+                decision=record.decision,
+                total_duration_ms=_elapsed_ms(started),
+                total_tokens=sum(trace.tokens_used() for trace in run.traces),
+                total_cost_usd=_total_cost(run.traces),
             )
-            record.risk = run_risk_scoring(risk_data, run.client, trace)
-
-        reads = ["intake", "enrichment.findings", "risk"]  # docs/DESIGN.md reads table
-        with _stage(run, record, "recommendation", reads=reads) as trace:
-            recommendation_data = RecommendationInput(
-                intake=_written(record.intake),
-                findings=_written(record.enrichment).findings,
-                risk=_checked(_written(record.risk)),
-            )
-            record.recommendation = run_recommendation(recommendation_data, run.client, trace)
-
-        record.decision = _written(record.recommendation).decision
-        record.status = "completed"
-        _save(record, run.cases_dir)
-        log.info(
-            "case_completed",
-            decision=record.decision,
-            total_duration_ms=_elapsed_ms(started),
-            total_tokens=sum(trace.tokens_used() for trace in run.traces),
-            total_cost_usd=_total_cost(run.traces),
-        )
     return record
+
+
+def _run_stages(run: Run, record: CaseRecord) -> None:
+    """The fixed chain. Each stage reads earlier sections and writes its own once."""
+    with _stage(run, record, "intake", reads=["raw_application"]) as trace:
+        data = IntakeInput(raw_application=record.raw_application)
+        record.intake = run_intake(data, run.client, trace)
+
+    with _stage(run, record, "enrichment", reads=["intake"]) as trace:
+        enrichment_data = EnrichmentInput(intake=_written(record.intake))
+        record.enrichment = run_enrichment(enrichment_data, run.client, trace)
+
+    with _stage(run, record, "risk_scoring", reads=["intake", "enrichment"]) as trace:
+        risk_data = RiskScoringInput(
+            intake=_written(record.intake), enrichment=_written(record.enrichment)
+        )
+        record.risk = run_risk_scoring(risk_data, run.client, trace)
+
+    reads = ["intake", "enrichment.findings", "risk"]  # docs/DESIGN.md reads table
+    with _stage(run, record, "recommendation", reads=reads) as trace:
+        recommendation_data = RecommendationInput(
+            intake=_written(record.intake),
+            findings=_written(record.enrichment).findings,
+            risk=_checked(_written(record.risk)),
+        )
+        record.recommendation = run_recommendation(recommendation_data, run.client, trace)
 
 
 @contextmanager
@@ -127,8 +137,8 @@ def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> I
         log.info("stage_started", reads=reads)
         try:
             yield trace
-        except InvalidOutput as exc:
-            log.warning("gate_failed", error=str(exc).splitlines()[0])
+        except AgentFailure as exc:
+            _escalate(record, stage, exc, run.cases_dir)
             raise
         record.stage_status[stage] = "ok"
         _save(record, run.cases_dir)
@@ -138,6 +148,24 @@ def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> I
             tokens=trace.tokens_used(),
             cost_usd=trace.cost_usd(),
         )
+
+
+def _escalate(record: CaseRecord, stage: Stage, failure: AgentFailure, cases_dir: Path) -> None:
+    """Refer the case to a human (CLAUDE.md rule 9). This guardrail is code, not a prompt.
+
+    The failed stage's section stays empty, every later stage is skipped, and the decision
+    is refer. An escalated record cannot carry approve or deny: CaseRecord rejects it.
+    """
+    record.stage_status[stage] = "failed"
+    for later in STAGES[STAGES.index(stage) + 1 :]:
+        record.stage_status[later] = "skipped"
+    record.escalation = Escalation(
+        failed_stage=stage, error=failure.error, attempts=failure.attempts
+    )
+    record.decision = "refer"
+    record.status = "escalated"
+    _save(record, cases_dir)
+    log.error("case_escalated", failed_stage=stage, attempts=failure.attempts, reason=failure.error)
 
 
 def _written(section: T | None) -> T:

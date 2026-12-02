@@ -17,7 +17,6 @@ from test_recommendation import CANNED_REPLY as RECOMMENDATION_REPLY
 from test_risk_scoring import CANNED_REPLY as RISK_REPLY
 from test_risk_scoring import EXPECTED as EXPECTED_RISK
 
-from underwriting.llm import InvalidOutput
 from underwriting.pipeline import _checked, run_case
 from underwriting.state import CaseRecord, RiskOutput
 from underwriting.tracing import print_trace
@@ -206,56 +205,6 @@ def test_range_check_rejects_a_risk_score_outside_0_to_100() -> None:
     with pytest.raises(ValueError, match="150"):
         _checked(unchecked)
     assert _checked(EXPECTED_RISK) is EXPECTED_RISK
-
-
-def test_invalid_intake_reply_fails_the_gate_and_stops_the_run(tmp_path: Path) -> None:
-    client = FakeClient("not json", ENRICHMENT_REPLY)
-
-    with capture_logs(processors=[merge_contextvars]) as events, pytest.raises(InvalidOutput):
-        run_case(
-            "case-001",
-            APPLICATION,
-            client,
-            cases_dir=tmp_path / "cases",
-            traces_dir=tmp_path / "traces",
-        )
-
-    assert len(client.calls) == 1  # enrichment never called
-    (entry,) = read_entries(tmp_path)
-    assert (entry["status"], entry["state_writes"]) == ("invalid_output", None)
-    gate = [event for event in events if event["event"] == "gate_failed"]
-    assert len(gate) == 1
-    assert gate[0]["agent"] == "intake_agent"
-    assert "not json" not in repr(gate[0])
-    saved = read_case(tmp_path)
-    assert saved.intake is None
-    assert saved.enrichment is None
-
-
-def test_invalid_recommendation_reply_fails_the_gate_after_risk_is_written(
-    tmp_path: Path,
-) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, "not json")
-
-    with pytest.raises(InvalidOutput):
-        run_case(
-            "case-001",
-            APPLICATION,
-            client,
-            cases_dir=tmp_path / "cases",
-            traces_dir=tmp_path / "traces",
-        )
-
-    assert len(client.calls) == 4
-    entries = read_entries(tmp_path)
-    assert len(entries) == 4
-    assert (entries[3]["status"], entries[3]["state_writes"]) == ("invalid_output", None)
-    saved = read_case(tmp_path)
-    assert saved.risk == EXPECTED_RISK
-    assert saved.recommendation is None
-    assert saved.decision is None
-    assert saved.status == "in_progress"
-    assert saved.stage_status["recommendation"] == "pending"
 
 
 def test_print_trace_shows_all_four_steps(

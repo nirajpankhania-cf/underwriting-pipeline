@@ -8,7 +8,7 @@ The working method and per-milestone prompts are in `docs/WORKFLOW.md`.
 
 ## Current milestone
 
-**Milestone 6: failure handling (retry, backoff, escalate to a human).** (Update this line when a milestone is merged.)
+**Milestone 7: CI green and PDF assembled (submission check).** (Update this line when a milestone is merged.)
 
 Work on the current milestone only. Do not build ahead: the assignment is graded on a staged build,
 and the git history is the evidence. If a task needs something from a later milestone, stop and say so.
