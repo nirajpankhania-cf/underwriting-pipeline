@@ -4,6 +4,8 @@ import json
 from datetime import date
 
 import pytest
+from anthropic import AnthropicFoundry
+from dotenv import load_dotenv
 from fakes import FakeClient
 
 from underwriting.agents.enrichment import lookup_records, run_enrichment
@@ -124,3 +126,15 @@ def test_unknown_applicant_gets_no_records_and_model_is_told(fake_model_name: No
 def test_rejects_reply_that_is_not_valid_enrichment(fake_model_name: None, reply: str) -> None:
     with pytest.raises(InvalidOutput):
         run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply))
+
+
+@pytest.mark.live
+def test_live_model_summarises_priya_shah_records() -> None:
+    load_dotenv()
+    client = AnthropicFoundry(max_retries=0)
+
+    output = run_enrichment(EnrichmentInput(intake=PRIYA), client)
+
+    print(output)
+    assert len(output.findings) >= 1
+    assert any("mileage" in gap for gap in output.data_gaps)
