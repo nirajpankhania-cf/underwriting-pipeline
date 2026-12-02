@@ -1,10 +1,14 @@
-"""The cost report sums every attempt per case, budgets the successful attempt per agent."""
-
 from pathlib import Path
 
 import pytest
 
-from underwriting.cost_report import load_summaries, mean_per_stage, print_report, summarise
+from underwriting.cost_report import (
+    CaseSummary,
+    load_summaries,
+    mean_per_stage,
+    print_report,
+    summarise,
+)
 from underwriting.costs import cost_usd
 from underwriting.llm import InvalidOutput
 from underwriting.state import STAGES, Stage
@@ -12,11 +16,22 @@ from underwriting.tracing import StageTrace, read_trace
 
 MODEL = "claude-fable-5-2"
 
+TOKENS: dict[Stage, tuple[int, int]] = {
+    "intake": (600, 300),
+    "enrichment": (800, 400),
+    "risk_scoring": (1300, 900),  # over the 1,200 input budget
+    "recommendation": (1000, 400),
+}
 
-def write_trace(
+FLAT_TOKENS: dict[Stage, tuple[int, int]] = {stage: (100, 100) for stage in STAGES}
+
+PRICE_HEADER = f"prices as of 2026-12-02 (USD per million tokens): {MODEL}: in $8.00 / out $40.00"
+
+
+# One ok entry per stage; the risk scoring stage first fails once with 50/5 tokens.
+def _write_trace(
     path: Path, case_id: str, model: str, stage_tokens: dict[Stage, tuple[int, int]]
 ) -> None:
-    """One ok entry per stage; the risk scoring stage first fails once with 50/5 tokens."""
     for stage, (input_tokens, output_tokens) in stage_tokens.items():
         trace = StageTrace(path, case_id, "t", stage, f"{stage}_agent", [], stage, "local-fake")
         if stage == "risk_scoring":
@@ -32,65 +47,154 @@ def write_trace(
             span.input_tokens, span.output_tokens, span.status = input_tokens, output_tokens, "ok"
 
 
-TOKENS: dict[Stage, tuple[int, int]] = {
-    "intake": (600, 300),
-    "enrichment": (800, 400),
-    "risk_scoring": (1300, 900),  # over the 1,200 input budget
-    "recommendation": (1000, 400),
-}
+def _report_lines(summaries: list[CaseSummary]) -> list[str]:
+    lines: list[str] = []
+    print_report(summaries, lines.append)
+    return lines
 
 
-def test_per_agent_uses_the_successful_attempt_and_per_case_counts_every_attempt(
-    tmp_path: Path,
-) -> None:
-    write_trace(tmp_path / "a.jsonl", "case-a", MODEL, TOKENS)
+def _risk_row(lines: list[str]) -> str:
+    return next(line for line in lines if line.startswith("risk_scoring") and "1300" in line)
 
-    summary = summarise(read_trace(tmp_path / "a.jsonl"))
 
+@pytest.fixture
+def summary(tmp_path: Path) -> CaseSummary:
+    _write_trace(tmp_path / "a.jsonl", "case-a", MODEL, TOKENS)
+    return summarise(read_trace(tmp_path / "a.jsonl"))
+
+
+# case-a over budget on risk input, case-b flat 100/100 everywhere
+@pytest.fixture
+def two_summaries(tmp_path: Path) -> list[CaseSummary]:
+    _write_trace(tmp_path / "a.jsonl", "case-a", MODEL, TOKENS)
+    _write_trace(tmp_path / "b.jsonl", "case-b", MODEL, FLAT_TOKENS)
+    return load_summaries(tmp_path.glob("*.jsonl"))
+
+
+@pytest.fixture
+def unpriced_lines(tmp_path: Path) -> list[str]:
+    _write_trace(tmp_path / "a.jsonl", "case-a", "test-model", TOKENS)
+    return _report_lines(load_summaries([tmp_path / "a.jsonl"]))
+
+
+# ---------- summarise ----------
+
+
+def test_summarise_takes_case_id_model_env_from_the_entries(summary: CaseSummary) -> None:
     assert (summary.case_id, summary.model, summary.env) == ("case-a", MODEL, "local-fake")
+
+
+def test_summarise_orders_stages_as_the_pipeline_runs_them(summary: CaseSummary) -> None:
     assert tuple(summary.stages) == STAGES
+
+
+def test_summarise_retried_stage_uses_successful_attempt_tokens(summary: CaseSummary) -> None:
     risk = summary.stages["risk_scoring"]
+
     assert (risk.input_tokens, risk.output_tokens, risk.attempts) == (1300, 900, 2)
-    assert risk.cost_usd == cost_usd(MODEL, 1300, 900)
+
+
+def test_summarise_retried_stage_prices_the_successful_attempt(summary: CaseSummary) -> None:
+    assert summary.stages["risk_scoring"].cost_usd == pytest.approx(cost_usd(MODEL, 1300, 900))
+
+
+def test_summarise_stage_without_retry_counts_one_attempt(summary: CaseSummary) -> None:
     assert summary.stages["intake"].attempts == 1
+
+
+def test_summarise_total_input_tokens_includes_failed_attempt(summary: CaseSummary) -> None:
     assert summary.total.input_tokens == 600 + 800 + 1300 + 1000 + 50
+
+
+def test_summarise_total_output_tokens_includes_failed_attempt(summary: CaseSummary) -> None:
     assert summary.total.output_tokens == 300 + 400 + 900 + 400 + 5
+
+
+def test_summarise_total_attempts_counts_every_attempt(summary: CaseSummary) -> None:
     assert summary.total.attempts == 5
+
+
+def test_summarise_total_cost_includes_failed_attempt(summary: CaseSummary) -> None:
     assert summary.total.cost_usd == pytest.approx(cost_usd(MODEL, 3750, 2005))
 
 
-def test_report_flags_values_over_budget_and_averages_across_cases(tmp_path: Path) -> None:
-    write_trace(tmp_path / "a.jsonl", "case-a", MODEL, TOKENS)
-    write_trace(tmp_path / "b.jsonl", "case-b", MODEL, {s: (100, 100) for s in STAGES})
-    lines: list[str] = []
-
-    summaries = load_summaries(tmp_path.glob("*.jsonl"))
-    print_report(summaries, lines.append)
-
-    assert [s.case_id for s in summaries] == ["case-a", "case-b"]
-    assert (
-        lines[0]
-        == f"prices as of 2026-12-02 (USD per million tokens): {MODEL}: in $8.00 / out $40.00"
-    )
-    risk_a = next(line for line in lines if line.startswith("risk_scoring") and "1300" in line)
-    assert "1300! (1200)" in risk_a
-    assert "900  (1000)" in risk_a
-    assert "$0.0464  ($0.0496)" in risk_a  # 1300 * 8 + 900 * 40 per million
-    assert risk_a.rstrip().endswith("2")
-    assert sum(line.startswith("case total") for line in lines) == 2
-    assert "mean per agent across 2 cases" in "\n".join(lines)
-    means = mean_per_stage(summaries)
-    assert means["risk_scoring"].input_tokens == 700
-    assert means["intake"].output_tokens == 200
-    assert max(len(line) for line in lines) < 100
+# ---------- load_summaries ----------
 
 
-def test_unpriced_model_prints_no_cost(tmp_path: Path) -> None:
-    write_trace(tmp_path / "a.jsonl", "case-a", "test-model", TOKENS)
-    lines: list[str] = []
+def test_load_summaries_orders_cases_by_path(two_summaries: list[CaseSummary]) -> None:
+    assert [s.case_id for s in two_summaries] == ["case-a", "case-b"]
 
-    print_report(load_summaries([tmp_path / "a.jsonl"]), lines.append)
 
-    assert lines[0].endswith("test-model: no price")
-    assert all("$" not in line for line in lines)
-    assert "n/a  (n/a)" in lines[-1]
+# ---------- mean_per_stage ----------
+
+
+def test_mean_per_stage_averages_input_tokens_across_cases(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert mean_per_stage(two_summaries)["risk_scoring"].input_tokens == 700
+
+
+def test_mean_per_stage_averages_output_tokens_across_cases(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert mean_per_stage(two_summaries)["intake"].output_tokens == 200
+
+
+# ---------- print_report ----------
+
+
+def test_print_report_starts_with_the_price_header(two_summaries: list[CaseSummary]) -> None:
+    assert _report_lines(two_summaries)[0] == PRICE_HEADER
+
+
+def test_print_report_flags_input_over_budget_with_bang(two_summaries: list[CaseSummary]) -> None:
+    assert "1300! (1200)" in _risk_row(_report_lines(two_summaries))
+
+
+def test_print_report_leaves_output_within_budget_unflagged(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert "900  (1000)" in _risk_row(_report_lines(two_summaries))
+
+
+def test_print_report_shows_stage_cost_next_to_budget_cost(
+    two_summaries: list[CaseSummary],
+) -> None:
+    # 1300 * 8 + 900 * 40 per million, against the 1200 / 1000 budget
+    assert "$0.0464  ($0.0496)" in _risk_row(_report_lines(two_summaries))
+
+
+def test_print_report_ends_stage_row_with_attempt_count(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert _risk_row(_report_lines(two_summaries)).rstrip().endswith("2")
+
+
+def test_print_report_prints_one_case_total_per_case(two_summaries: list[CaseSummary]) -> None:
+    assert sum(line.startswith("case total") for line in _report_lines(two_summaries)) == 2
+
+
+def test_print_report_mean_header_names_the_case_count(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert "mean per agent across 2 cases" in "\n".join(_report_lines(two_summaries))
+
+
+def test_print_report_keeps_every_line_under_100_characters(
+    two_summaries: list[CaseSummary],
+) -> None:
+    assert max(len(line) for line in _report_lines(two_summaries)) < 100
+
+
+def test_print_report_unpriced_model_header_says_no_price(unpriced_lines: list[str]) -> None:
+    assert unpriced_lines[0].endswith("test-model: no price")
+
+
+def test_print_report_unpriced_model_prints_no_dollar_amount(unpriced_lines: list[str]) -> None:
+    assert [line for line in unpriced_lines if "$" in line] == []
+
+
+def test_print_report_unpriced_model_shows_na_for_case_total_cost(
+    unpriced_lines: list[str],
+) -> None:
+    assert "n/a  (n/a)" in unpriced_lines[-1]

@@ -28,9 +28,9 @@ python scripts/hello_foundry.py
 ## Run the checks
 
 ```
-ruff check . && ruff format --check . && mypy
+ruff check . && ruff format --check . && mypy && pyright
 pytest            # fake model client, no network; this is what CI runs
-pytest -m live    # real Foundry calls; local only, costs tokens
+pytest -m slow    # real Foundry calls; local only, costs tokens
 ```
 
 ## Run one case live

@@ -17,9 +17,9 @@ and the git history is the evidence. If a task needs something from a later mile
 
 ```
 pip install -e ".[dev]"     # install
-ruff check . && ruff format --check . && mypy
+ruff check . && ruff format --check . && mypy && pyright
 pytest                      # unit + pipeline tests, fake LLM, no network (this is what CI runs)
-pytest -m live              # live tests against Foundry; local only, costs tokens
+pytest -m slow              # real Foundry calls; local only, costs tokens
 ```
 
 ## Git rules
@@ -45,7 +45,7 @@ pytest -m live              # live tests against Foundry; local only, costs toke
 7. **Lineage.** Every enrichment item carries `source`, `record_id`, `fixture_version`, `as_of`.
 8. **Logging.** `structlog` events with key-value fields; `case_id`, `trace_id`, `agent` bound via contextvars. Console renderer in a terminal, JSON otherwise. Never log full inputs or outputs (those belong in the trace).
 9. **Failure (Milestone 6 only).** Retry up to 3 attempts with backoff (1 s, 2 s), then raise `AgentFailure`. The orchestrator catches it, records it on the case, and sets the decision to refer-to-human. Never crash, never invent a risk score, never emit approve/deny after an upstream failure. This last guardrail is code, not prompt.
-10. **Tests.** Default tests use the fake client and make no network calls. Live tests are marked `@pytest.mark.live`. Each agent has both. Assert on what must not happen as well as what must.
+10. **Tests.** Default tests use the fake client and make no network calls. Real-model tests are marked `slow` and `eval`, named `test_real_*`, and skip without a Foundry key. Each agent has both. Assert on what must not happen as well as what must.
 11. **Types.** All functions in `src/` are fully type-annotated; `mypy` must pass.
 12. **Secrets and data.** Never read, print, log, or commit `.env`. All applicant data is synthetic.
 13. **Small and readable.** This code will be screenshotted for a PDF. Keep files short, functions small, names plain. No speculative abstractions.
@@ -61,8 +61,9 @@ src/underwriting/
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
   agents/{intake,enrichment,risk_scoring,recommendation}.py
   fixtures/                 enrichment.json, applications.json (3 mock cases, expected decisions)
-tests/                      fakes.py, one test file per agent, test_pipeline.py, test_failure.py
-scripts/                    hello_foundry.py, run_case.py, cost_report.py
+tests/                      conftest.py (shared data, fakes, fixtures), one test file per agent,
+                            test_pipeline.py, test_failure.py
+scripts/                    hello_foundry.py, run_case.py, cost_report.py, check_tests.py
 docs/sample_traces/         the 3 committed traces
 ```
 

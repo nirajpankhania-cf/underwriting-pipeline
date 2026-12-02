@@ -1,8 +1,9 @@
 """Risk scoring agent: one model call that scores the intake and enrichment sections."""
 
 import json
+import time
 
-from underwriting.llm import LLMClient, call_llm
+from underwriting.llm import LLMClient, Sleep, call_llm
 from underwriting.state import RiskOutput, RiskScoringInput
 from underwriting.tracing import StageTrace
 
@@ -29,7 +30,9 @@ Rules:
 """
 
 
-def risk_scoring_agent(data: RiskScoringInput, client: LLMClient, trace: StageTrace) -> RiskOutput:
+def risk_scoring_agent(
+    data: RiskScoringInput, client: LLMClient, trace: StageTrace, *, sleep: Sleep = time.sleep
+) -> RiskOutput:
     """Score one application from its intake and enrichment. Raises AgentFailure."""
     user = {
         "intake": data.intake.model_dump(mode="json"),
@@ -43,6 +46,7 @@ def risk_scoring_agent(data: RiskScoringInput, client: LLMClient, trace: StageTr
         max_tokens=2048,
         trace=trace,
         prompt_version=PROMPT_VERSION,
+        sleep=sleep,
         source_ids=[record.record_id for record in data.enrichment.records],
     )
     return result.output

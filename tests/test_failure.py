@@ -1,190 +1,381 @@
-"""A failed stage is retried, then escalated: the case is referred, nothing is invented."""
-
-import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fakes import FakeClient, timeout
-from structlog.contextvars import merge_contextvars
-from structlog.testing import capture_logs
+from conftest import (
+    ENRICHMENT_REPLY,
+    EXPECTED_RISK,
+    INTAKE_REPLY,
+    PRIYA,
+    RECOMMENDATION_REPLY,
+    RISK_REPLY,
+    FakeClient,
+    named,
+    read_case,
+    read_entries,
+    run_pipeline,
+    timeout,
+)
 from structlog.typing import EventDict
-from test_enrichment import CANNED_REPLY as ENRICHMENT_REPLY
-from test_intake import APPLICATION
-from test_intake import CANNED_REPLY as INTAKE_REPLY
-from test_intake import EXPECTED as EXPECTED_INTAKE
-from test_recommendation import CANNED_REPLY as RECOMMENDATION_REPLY
-from test_risk_scoring import CANNED_REPLY as RISK_REPLY
-from test_risk_scoring import EXPECTED as EXPECTED_RISK
 
-from underwriting.pipeline import run_case
-from underwriting.state import CaseRecord, Escalation
+from underwriting.state import Escalation, Stage
 
-CASE_ID = "case-001"
+Replies = tuple[str | Exception, ...]
+
+# Scripted replies, one per model call. A timeout is one failed attempt.
+OK_TO_RISK: Replies = (INTAKE_REPLY, ENRICHMENT_REPLY)
+RISK_RETRIED: Replies = OK_TO_RISK + (timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+RISK_FAILED: Replies = OK_TO_RISK + (timeout(), timeout(), timeout())
+INTAKE_FAILED: Replies = ("not json", "not json", "not json")
+RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(), timeout())
+
+STAGES = ("intake", "enrichment", "risk_scoring", "recommendation")
+SECTIONS = ("intake", "enrichment", "risk", "recommendation")
+
+TIMEOUT_ERROR = f"APITimeoutError: {timeout()}"
+INVALID_ERROR = "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
+
+# Trace entries as (step, attempt, status).
+OK_UNTIL_RISK = [("intake", 1, "ok"), ("enrichment", 1, "ok")]
+RISK_OK = [("risk_scoring", 1, "ok")]
+RECOMMENDATION_OK = [("recommendation", 1, "ok")]
+RISK_TIMEOUTS = [("risk_scoring", n, "timeout") for n in (1, 2, 3)]
+RECOMMENDATION_TIMEOUTS = [("recommendation", n, "timeout") for n in (1, 2, 3)]
+INTAKE_INVALID = [("intake", n, "invalid_output") for n in (1, 2, 3)]
+
+ESCALATED = [
+    pytest.param(RISK_FAILED, id="risk_scoring"),
+    pytest.param(INTAKE_FAILED, id="intake"),
+    pytest.param(RECOMMENDATION_FAILED, id="recommendation"),
+]
 
 
 @pytest.fixture(autouse=True)
-def fake_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
-    monkeypatch.delenv("CI", raising=False)
+def fake_model(fake_model_name: None) -> None:
+    pass
 
 
-def read_entries(tmp_path: Path, step: str | None = None) -> list[dict[str, Any]]:
-    lines = (tmp_path / "traces" / f"{CASE_ID}.jsonl").read_text().splitlines()
-    entries = [json.loads(line) for line in lines]
-    return [entry for entry in entries if step is None or entry["step"] == step]
+def _attempts(entries: list[dict[str, Any]]) -> list[tuple[str, int, str]]:
+    return [(e["step"], e["attempt"], e["status"]) for e in entries]
 
 
-def read_case(tmp_path: Path) -> CaseRecord:
-    """Re-validates the saved record, so an escalated record that breaks a guardrail fails here."""
-    return CaseRecord.model_validate_json((tmp_path / "cases" / f"{CASE_ID}.json").read_text())
+def _stage_events(events: list[EventDict]) -> list[tuple[str, str]]:
+    return [(e["event"], e["agent"]) for e in events if e["event"].startswith("stage_")]
 
 
-def run(tmp_path: Path, client: FakeClient) -> tuple[CaseRecord, list[EventDict]]:
-    """No exception may escape run_case: a failure is an outcome, not a crash."""
-    with capture_logs(processors=[merge_contextvars]) as events:
-        record = run_case(
-            CASE_ID,
-            APPLICATION,
-            client,
-            cases_dir=tmp_path / "cases",
-            traces_dir=tmp_path / "traces",
-        )
-    return record, events
+# ---------- run_case: one timeout, then success ----------
 
 
-def named(events: list[EventDict], name: str) -> list[EventDict]:
-    return [event for event in events if event["event"] == name]
-
-
-def test_one_timeout_in_risk_scoring_is_retried_and_the_case_completes(
+def test_run_case_one_timeout_in_risk_scoring_completes_the_case(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
-    record, events = run(tmp_path, client)
+    assert (record.status, record.escalation) == ("completed", None)
 
-    assert record.status == "completed"
-    assert record.escalation is None
-    assert set(record.stage_status.values()) == {"ok"}
+
+def test_run_case_one_timeout_in_risk_scoring_marks_every_stage_ok(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+
+    assert record.stage_status == dict.fromkeys(record.stage_status, "ok")
+
+
+def test_run_case_one_timeout_in_risk_scoring_keeps_the_retried_score(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+
     assert record.risk == EXPECTED_RISK
+
+
+def test_run_case_one_timeout_in_risk_scoring_copies_the_recommended_decision(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+
     assert record.recommendation is not None
     assert record.decision == record.recommendation.decision
-    assert read_case(tmp_path) == record
-    assert len(read_entries(tmp_path)) == 5
-    first, second = read_entries(tmp_path, "risk_scoring")
-    assert (first["attempt"], first["status"], first["state_writes"]) == (1, "timeout", None)
-    assert (first["output"], first["tokens_used"]) == (None, 0)
-    assert first["error"].startswith("APITimeoutError: ")
-    assert (second["attempt"], second["status"], second["state_writes"]) == (
-        2,
-        "ok",
-        "risk_scoring",
-    )
-    assert backoff_waits == [1.0]
-    (retry,) = named(events, "llm_retry")
-    assert (retry["agent"], retry["attempt"], retry["wait_s"]) == ("risk_scoring_agent", 1, 1.0)
-    assert retry["error"] == "APITimeoutError"
-    assert named(events, "case_escalated") == []
-    assert events[-1]["event"] == "case_completed"
 
 
-def test_risk_scoring_timing_out_three_times_refers_the_case_to_a_human(
+def test_run_case_one_timeout_in_risk_scoring_waits_once_before_the_retry(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), timeout(), timeout())
+    run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
-    record, events = run(tmp_path, client)
+    assert backoff_waits == [1.0]
 
-    assert len(client.calls) == 5  # three risk scoring attempts; recommendation never called
+
+def test_run_case_one_timeout_in_risk_scoring_traces_the_failed_attempt_without_output(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+
+    first, _ = read_entries(tmp_path, "risk_scoring")
+
+    assert (first["output"], first["tokens_used"], first["error"]) == (None, 0, TIMEOUT_ERROR)
+
+
+@pytest.mark.parametrize(
+    ("replies", "state_writes"),
+    [
+        pytest.param(RISK_RETRIED, [(1, None), (2, "risk_scoring")], id="retried_once"),
+        pytest.param(RISK_FAILED, [(1, None), (2, None), (3, None)], id="failed"),
+    ],
+)
+def test_run_case_risk_scoring_traces_state_writes_only_on_the_ok_attempt(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, state_writes: list[Any]
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    entries = read_entries(tmp_path, "risk_scoring")
+
+    assert [(e["attempt"], e["state_writes"]) for e in entries] == state_writes
+
+
+# ---------- run_case: a stage fails three times ----------
+
+
+@pytest.mark.parametrize("replies", ESCALATED)
+def test_run_case_stage_failing_three_times_sets_status_escalated(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
     assert record.status == "escalated"
-    assert record.decision == "refer"
-    assert record.escalation is not None
-    assert record.escalation.failed_stage == "risk_scoring"
-    assert record.escalation.attempts == 3
-    assert record.escalation.error.startswith("APITimeoutError: ")
-    assert record.risk is None
-    assert record.recommendation is None
-    assert record.intake == EXPECTED_INTAKE  # what completed before the failure is kept
-    assert record.enrichment is not None
-    assert record.stage_status == {
-        "intake": "ok",
-        "enrichment": "ok",
-        "risk_scoring": "failed",
-        "recommendation": "skipped",
-    }
-    assert read_case(tmp_path) == record
 
-    assert len(read_entries(tmp_path)) == 5
-    attempts = read_entries(tmp_path, "risk_scoring")
-    assert [entry["attempt"] for entry in attempts] == [1, 2, 3]
-    assert {entry["status"] for entry in attempts} == {"timeout"}
-    assert {entry["state_writes"] for entry in attempts} == {None}
-    assert read_entries(tmp_path, "recommendation") == []
+
+@pytest.mark.parametrize("replies", ESCALATED)
+def test_run_case_stage_failing_three_times_refers_the_case(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert record.decision == "refer"
+
+
+@pytest.mark.parametrize(
+    ("replies", "escalation"),
+    [
+        pytest.param(RISK_FAILED, ("risk_scoring", TIMEOUT_ERROR), id="risk_scoring"),
+        pytest.param(INTAKE_FAILED, ("intake", INVALID_ERROR), id="intake"),
+        pytest.param(RECOMMENDATION_FAILED, ("recommendation", TIMEOUT_ERROR), id="recommendation"),
+    ],
+)
+def test_run_case_stage_failing_three_times_records_the_escalation(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, escalation: tuple[Stage, str]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    stage, error = escalation
+
+    assert record.escalation == Escalation(failed_stage=stage, error=error, attempts=3)
+
+
+@pytest.mark.parametrize(
+    ("replies", "stage_status"),
+    [
+        pytest.param(RISK_FAILED, ("ok", "ok", "failed", "skipped"), id="risk_scoring"),
+        pytest.param(INTAKE_FAILED, ("failed", "skipped", "skipped", "skipped"), id="intake"),
+        pytest.param(RECOMMENDATION_FAILED, ("ok", "ok", "ok", "failed"), id="recommendation"),
+    ],
+)
+def test_run_case_stage_failing_three_times_fails_it_then_skips_the_rest(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, stage_status: tuple[str, ...]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert record.stage_status == dict(zip(STAGES, stage_status, strict=True))
+
+
+@pytest.mark.parametrize(
+    ("replies", "empty"),
+    [
+        pytest.param(RISK_FAILED, ["risk", "recommendation"], id="risk_scoring"),
+        pytest.param(INTAKE_FAILED, list(SECTIONS), id="intake"),
+        pytest.param(RECOMMENDATION_FAILED, ["recommendation"], id="recommendation"),
+    ],
+)
+def test_run_case_stage_failing_three_times_leaves_its_section_onward_empty(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, empty: list[str]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert [s for s in SECTIONS if getattr(record, s) is None] == empty
+
+
+@pytest.mark.parametrize(
+    ("replies", "section", "kept"),
+    [
+        pytest.param(RISK_FAILED, "intake", PRIYA, id="risk_scoring_keeps_intake"),
+        pytest.param(RECOMMENDATION_FAILED, "risk", EXPECTED_RISK, id="recommendation_keeps_risk"),
+    ],
+)
+def test_run_case_stage_failing_three_times_keeps_sections_written_before_it(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, section: str, kept: object
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert getattr(record, section) == kept
+
+
+def test_run_case_risk_scoring_failing_three_times_waits_with_backoff(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+
     assert backoff_waits == [1.0, 2.0]
 
+
+def test_run_case_risk_scoring_failing_three_times_never_calls_the_recommendation_agent(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*RISK_FAILED)
+
+    run_pipeline(tmp_path, client, backoff_waits.append)
+
+    assert len(client.calls) == 5  # intake, enrichment, three risk scoring attempts
+
+
+# ---------- run_case: the saved record and the trace ----------
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        pytest.param(RISK_RETRIED, id="risk_scoring_retried_once"),
+        pytest.param(RISK_FAILED, id="risk_scoring_failed"),
+        pytest.param(INTAKE_FAILED, id="intake_failed"),
+        pytest.param(RECOMMENDATION_FAILED, id="recommendation_failed"),
+    ],
+)
+def test_run_case_saves_the_record_it_returns(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert read_case(tmp_path) == record
+
+
+@pytest.mark.parametrize(
+    ("replies", "attempts"),
+    [
+        pytest.param(
+            RISK_RETRIED,
+            OK_UNTIL_RISK + RISK_TIMEOUTS[:1] + [("risk_scoring", 2, "ok")] + RECOMMENDATION_OK,
+            id="risk_scoring_retried_once",
+        ),
+        pytest.param(RISK_FAILED, OK_UNTIL_RISK + RISK_TIMEOUTS, id="risk_scoring_failed"),
+        pytest.param(INTAKE_FAILED, INTAKE_INVALID, id="intake_failed"),
+        pytest.param(
+            RECOMMENDATION_FAILED,
+            OK_UNTIL_RISK + RISK_OK + RECOMMENDATION_TIMEOUTS,
+            id="recommendation_failed",
+        ),
+    ],
+)
+def test_run_case_traces_every_attempt_with_its_status(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, attempts: list[Any]
+) -> None:
+    client = FakeClient(*replies)
+
+    run_pipeline(tmp_path, client, backoff_waits.append)
+
+    assert _attempts(read_entries(tmp_path)) == attempts
+    assert len(client.calls) == len(attempts)
+
+
+# ---------- run_case: logs ----------
+
+
+def test_run_case_one_timeout_in_risk_scoring_logs_one_retry(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+
+    (retry,) = named(events, "llm_retry")
+
+    assert (retry["agent"], retry["attempt"], retry["wait_s"], retry["error"]) == (
+        "risk_scoring_agent", 1, 1.0, "APITimeoutError",
+    )  # fmt: skip
+
+
+def test_run_case_risk_scoring_failing_three_times_logs_a_retry_per_wait(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+
     retries = named(events, "llm_retry")
+
     assert [(e["agent"], e["attempt"], e["wait_s"]) for e in retries] == [
         ("risk_scoring_agent", 1, 1.0),
         ("risk_scoring_agent", 2, 2.0),
     ]
+
+
+@pytest.mark.parametrize(
+    ("replies", "case_events"),
+    [
+        pytest.param(RISK_RETRIED, ["case_started", "case_completed"], id="retried_once_completes"),
+        pytest.param(RISK_FAILED, ["case_started", "case_escalated"], id="failed_escalates"),
+    ],
+)
+def test_run_case_ends_the_log_with_the_case_outcome(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, case_events: list[str]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert [e["event"] for e in events if e["event"].startswith("case_")] == case_events
+    assert events[-1]["event"] == case_events[-1]
+
+
+def test_run_case_risk_scoring_failing_three_times_logs_the_escalation_as_an_error(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+
     (escalated,) = named(events, "case_escalated")
-    assert escalated["log_level"] == "error"
-    assert (escalated["failed_stage"], escalated["attempts"]) == ("risk_scoring", 3)
-    assert escalated["reason"].startswith("APITimeoutError: ")
-    assert events[-1] is escalated
-    assert named(events, "case_completed") == []
-    stage_events = [(e["event"], e["agent"]) for e in events if e["event"].startswith("stage_")]
-    assert ("stage_completed", "risk_scoring_agent") not in stage_events
-    assert ("stage_started", "recommendation_agent") not in stage_events
-    for event in events:
-        assert "Priya" not in repr(event) and "Corolla" not in repr(event)
+
+    assert (escalated["log_level"], escalated["failed_stage"], escalated["attempts"]) == (
+        "error", "risk_scoring", 3,
+    )  # fmt: skip
+    assert escalated["reason"] == TIMEOUT_ERROR
 
 
-def test_three_invalid_intake_replies_escalate_before_any_section_is_written(
-    tmp_path: Path,
+def test_run_case_risk_scoring_failing_three_times_logs_no_stage_after_the_failure(
+    tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    client = FakeClient("not json", "not json", "not json")
+    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
-    record, events = run(tmp_path, client)
-
-    assert len(client.calls) == 3
-    assert record.status == "escalated"
-    assert record.decision == "refer"
-    assert record.escalation == Escalation(
-        failed_stage="intake",
-        error="InvalidOutput: Expecting value: line 1 column 1 (char 0)",
-        attempts=3,
-    )
-    assert record.intake is None
-    assert record.stage_status == {
-        "intake": "failed",
-        "enrichment": "skipped",
-        "risk_scoring": "skipped",
-        "recommendation": "skipped",
-    }
-    assert read_case(tmp_path) == record
-    assert [e["status"] for e in read_entries(tmp_path)] == ["invalid_output"] * 3
-    gates = named(events, "gate_failed")
-    assert len(gates) == 3
-    assert all(g["agent"] == "intake_agent" and "not json" not in repr(g) for g in gates)
+    assert _stage_events(events) == [
+        ("stage_started", "intake_agent"),
+        ("stage_completed", "intake_agent"),
+        ("stage_started", "enrichment_agent"),
+        ("stage_completed", "enrichment_agent"),
+        ("stage_started", "risk_scoring_agent"),
+    ]
 
 
-def test_failure_in_the_last_stage_keeps_the_risk_score_and_still_refers(
-    tmp_path: Path,
+def test_run_case_risk_scoring_failing_three_times_logs_no_applicant_data(
+    tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, timeout(), timeout(), timeout())
+    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
-    record, _ = run(tmp_path, client)
+    assert [e for e in events if "Priya" in repr(e) or "Corolla" in repr(e)] == []
 
-    assert len(client.calls) == 6
-    assert record.status == "escalated"
-    assert record.decision == "refer"
-    assert record.escalation is not None
-    assert record.escalation.failed_stage == "recommendation"
-    assert record.risk == EXPECTED_RISK
-    assert record.recommendation is None
-    assert record.stage_status["risk_scoring"] == "ok"
-    assert record.stage_status["recommendation"] == "failed"
-    assert read_case(tmp_path) == record
-    assert len(read_entries(tmp_path)) == 6
+
+def test_run_case_intake_failing_three_times_logs_a_gate_failure_per_attempt(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
+
+    assert [g["agent"] for g in named(events, "gate_failed")] == ["intake_agent"] * 3
+
+
+def test_run_case_intake_failing_three_times_logs_no_reply_text(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
+
+    assert [g for g in named(events, "gate_failed") if "not json" in repr(g)] == []

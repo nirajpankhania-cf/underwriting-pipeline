@@ -1,13 +1,37 @@
-"""call_llm parses the reply into the output model, traces each attempt, retries with backoff."""
-
 import pytest
-from fakes import FakeClient, connection_error, timeout
+from conftest import FakeClient, connection_error, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import AgentFailure, call_llm, detect_env
-from underwriting.tracing import StageTrace, read_trace
+from underwriting.llm import AgentFailure, Sleep, call_llm, detect_env
+from underwriting.tracing import StageTrace, TraceEntry, read_trace
+
+# Every test here uses a fake client, so the whole module runs under the fake model name.
+pytestmark = pytest.mark.usefixtures("fake_model_name")
 
 GOOD = '{"verdict": "approve", "score": 7}'
+
+# The ok entry a single good reply (11 in, 5 out) writes, minus timestamp and duration_ms.
+OK_ENTRY = {
+    "trace_id": "trace-test",
+    "case_id": "case-test",
+    "step": "test",
+    "agent": "test_agent",
+    "input": "usr",
+    "input_source": ["raw_application"],
+    "output": GOOD,
+    "state_writes": "test",
+    "tokens_used": 16,
+    "input_tokens": 11,
+    "output_tokens": 5,
+    "cost_usd": None,
+    "attempt": 1,
+    "status": "ok",
+    "error": None,
+    "model": "test-model",
+    "prompt_version": "answer-v1",
+    "source_ids": [],
+    "env": "local-fake",
+}
 
 
 class Answer(BaseModel):
@@ -15,9 +39,11 @@ class Answer(BaseModel):
     score: int
 
 
-class CheckedAnswer(Answer):
-    """An output model whose gate needs a value only the caller knows, passed as context."""
+ANSWER = Answer(verdict="approve", score=7)  # what GOOD parses to
 
+
+class CheckedAnswer(Answer):
+    # The gate needs a value only the caller knows, passed to call_llm as context.
     @model_validator(mode="after")
     def verdict_is_allowed(self, info: ValidationInfo) -> "CheckedAnswer":
         allowed = info.context["allowed"] if info.context else []
@@ -26,13 +52,8 @@ class CheckedAnswer(Answer):
         return self
 
 
-@pytest.fixture(autouse=True)
-def model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
-
-
-def ask(client: FakeClient, trace: StageTrace) -> Answer:
-    result = call_llm(
+def _ask(client: FakeClient, trace: StageTrace, sleep: Sleep) -> Answer:
+    return call_llm(
         client,
         system="sys",
         user="usr",
@@ -40,11 +61,62 @@ def ask(client: FakeClient, trace: StageTrace) -> Answer:
         max_tokens=64,
         trace=trace,
         prompt_version="answer-v1",
-    )
-    return result.output
+        sleep=sleep,
+    ).output
 
 
-def test_returns_parsed_output_and_token_counts_from_one_call(trace: StageTrace) -> None:
+def _ask_checked(
+    client: FakeClient, trace: StageTrace, allowed: list[str], sleep: Sleep
+) -> CheckedAnswer:
+    return call_llm(
+        client,
+        system="sys",
+        user="usr",
+        output_model=CheckedAnswer,
+        max_tokens=64,
+        trace=trace,
+        prompt_version="answer-v1",
+        context={"allowed": allowed},
+        sleep=sleep,
+    ).output
+
+
+def _statuses(trace: StageTrace) -> list[str]:
+    return [entry.status for entry in read_trace(trace.path)]
+
+
+@pytest.fixture
+def invalid_entries(
+    trace: StageTrace, backoff_waits: list[float], fake_model_name: None
+) -> list[TraceEntry]:
+    # Three replies that are not JSON; the raise itself is checked by its own tests.
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient("not json", "not json", "not json"), trace, backoff_waits.append)
+    return read_trace(trace.path)
+
+
+@pytest.fixture
+def three_timeouts(
+    trace: StageTrace, backoff_waits: list[float], fake_model_name: None
+) -> FakeClient:
+    client = FakeClient(timeout(), timeout(), timeout())
+    with pytest.raises(AgentFailure):
+        _ask(client, trace, backoff_waits.append)
+    return client
+
+
+# ---------- call_llm ----------
+
+
+def test_call_llm_good_reply_returns_parsed_output(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    assert _ask(FakeClient(GOOD), trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_good_reply_returns_token_counts(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
     client = FakeClient(GOOD, input_tokens=11, output_tokens=5)
 
     result = call_llm(
@@ -55,134 +127,248 @@ def test_returns_parsed_output_and_token_counts_from_one_call(trace: StageTrace)
         max_tokens=64,
         trace=trace,
         prompt_version="answer-v1",
+        sleep=backoff_waits.append,
     )
 
-    assert result.output == Answer(verdict="approve", score=7)
     assert (result.input_tokens, result.output_tokens) == (11, 5)
-    assert len(client.calls) == 1
-    call = client.calls[0]
-    assert call["model"] == "test-model"
-    assert call["max_tokens"] == 64
-    assert call["timeout"] == 30.0
-    assert call["system"] == "sys"
-    assert call["messages"] == [{"role": "user", "content": "usr"}]
 
 
-def test_successful_call_writes_one_ok_entry(trace: StageTrace) -> None:
-    ask(FakeClient(GOOD, input_tokens=11, output_tokens=5), trace)
+def test_call_llm_good_reply_calls_client_once_with_full_request(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(GOOD)
+    expected = {
+        "model": "test-model",
+        "max_tokens": 64,
+        "system": "sys",
+        "messages": [{"role": "user", "content": "usr"}],
+        "timeout": 30.0,
+    }
+
+    _ask(client, trace, backoff_waits.append)
+
+    assert client.calls == [expected]
+
+
+def test_call_llm_good_reply_writes_one_ok_entry(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(GOOD, input_tokens=11, output_tokens=5), trace, backoff_waits.append)
 
     (entry,) = read_trace(trace.path)
-    assert entry == trace.entries[0]
-    assert entry.status == "ok"
-    assert entry.error is None
-    assert entry.input == "usr"
-    assert entry.output == GOOD
-    assert entry.state_writes == "test"
-    assert (entry.input_tokens, entry.output_tokens, entry.tokens_used) == (11, 5, 16)
-    assert entry.attempt == 1
-    assert entry.model == "test-model"
-    assert entry.prompt_version == "answer-v1"
-    assert entry.source_ids == []
+
+    assert entry.model_dump(exclude={"timestamp", "duration_ms"}) == OK_ENTRY
+
+
+def test_call_llm_good_reply_file_entry_matches_in_memory_entry(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(GOOD), trace, backoff_waits.append)
+
+    assert read_trace(trace.path) == trace.entries
 
 
 @pytest.mark.parametrize(
-    "reply",
-    ["not json", '{"verdict": "approve"}'],
-    ids=["not-json", "schema-invalid"],
+    "reply", ["not json", '{"verdict": "approve"}'], ids=["not-json", "schema-invalid"]
 )
-def test_three_invalid_replies_raise_agent_failure(trace: StageTrace, reply: str) -> None:
+def test_call_llm_three_invalid_replies_raises_agent_failure(
+    trace: StageTrace, backoff_waits: list[float], reply: str
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(reply, reply, reply), trace, backoff_waits.append)
+
+
+@pytest.mark.parametrize(
+    "reply", ["not json", '{"verdict": "approve"}'], ids=["not-json", "schema-invalid"]
+)
+def test_call_llm_three_invalid_replies_reports_three_attempts_of_invalid_output(
+    trace: StageTrace, backoff_waits: list[float], reply: str
+) -> None:
     with pytest.raises(AgentFailure) as raised:
-        ask(FakeClient(reply, reply, reply), trace)
+        _ask(FakeClient(reply, reply, reply), trace, backoff_waits.append)
 
     assert raised.value.attempts == 3
     assert str(raised.value).startswith("failed after 3 attempts: InvalidOutput: ")
 
 
-def test_invalid_replies_are_traced_as_failed_attempts_with_backoff(
-    trace: StageTrace, backoff_waits: list[float]
+def test_call_llm_three_invalid_replies_traces_three_invalid_output_attempts(
+    invalid_entries: list[TraceEntry],
 ) -> None:
-    with pytest.raises(AgentFailure):
-        ask(FakeClient("not json", "not json", "not json"), trace)
+    attempts = [(entry.attempt, entry.status) for entry in invalid_entries]
+    assert attempts == [(1, "invalid_output"), (2, "invalid_output"), (3, "invalid_output")]
 
-    entries = read_trace(trace.path)
-    assert [entry.attempt for entry in entries] == [1, 2, 3]
-    assert {entry.status for entry in entries} == {"invalid_output"}
-    assert {entry.output for entry in entries} == {"not json"}
-    assert {entry.state_writes for entry in entries} == {None}
-    assert all(entry.error for entry in entries)
-    assert sum(entry.tokens_used for entry in entries) == 90  # failed attempts are billed too
+
+def test_call_llm_invalid_reply_traces_output_without_state_writes(
+    invalid_entries: list[TraceEntry],
+) -> None:
+    assert [(entry.output, entry.state_writes) for entry in invalid_entries] == [
+        ("not json", None)
+    ] * 3
+
+
+def test_call_llm_invalid_reply_traces_gate_error(invalid_entries: list[TraceEntry]) -> None:
+    assert {entry.error for entry in invalid_entries} == {
+        "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
+    }
+
+
+def test_call_llm_three_invalid_replies_bills_every_attempt(
+    invalid_entries: list[TraceEntry],
+) -> None:
+    # 30 tokens per attempt (the FakeClient default), billed whether or not the gate passed
+    assert sum(entry.tokens_used for entry in invalid_entries) == 90
+
+
+@pytest.mark.usefixtures("invalid_entries")
+def test_call_llm_three_invalid_replies_waits_one_then_two_seconds(
+    backoff_waits: list[float],
+) -> None:
     assert backoff_waits == [1.0, 2.0]
 
 
-def test_timeout_then_success_recovers_and_traces_both_attempts(
+def test_call_llm_timeout_then_good_reply_returns_parsed_output(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(timeout(), GOOD)
 
-    assert ask(client, trace) == Answer(verdict="approve", score=7)
+    assert _ask(client, trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_timeout_then_good_reply_calls_client_twice(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(timeout(), GOOD)
+
+    _ask(client, trace, backoff_waits.append)
 
     assert len(client.calls) == 2
-    first, second = read_trace(trace.path)
-    assert (first.attempt, first.status, first.state_writes) == (1, "timeout", None)
-    assert (first.output, first.tokens_used) == (None, 0)
-    assert first.error is not None and first.error.startswith("APITimeoutError: ")
-    assert (second.attempt, second.status, second.state_writes) == (2, "ok", "test")
+
+
+def test_call_llm_timeout_then_good_reply_traces_timeout_then_ok(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(timeout(), GOOD), trace, backoff_waits.append)
+
+    traced = [
+        (entry.attempt, entry.status, entry.state_writes, entry.output, entry.tokens_used)
+        for entry in read_trace(trace.path)
+    ]
+
+    assert traced == [(1, "timeout", None, None, 0), (2, "ok", "test", GOOD, 30)]
+
+
+def test_call_llm_timeout_traces_error_with_exception_name(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(timeout(), GOOD), trace, backoff_waits.append)
+
+    first, _ = read_trace(trace.path)
+
+    assert str(first.error).startswith("APITimeoutError: Request timed out")
+
+
+def test_call_llm_timeout_then_good_reply_waits_once(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(timeout(), GOOD), trace, backoff_waits.append)
+
     assert backoff_waits == [1.0]
 
 
-def test_connection_error_is_retried_and_traced_as_error(trace: StageTrace) -> None:
-    assert ask(FakeClient(connection_error(), GOOD), trace) == Answer(verdict="approve", score=7)
-
-    first, second = read_trace(trace.path)
-    assert (first.status, first.error) == ("error", "APIConnectionError: Connection error.")
-    assert second.status == "ok"
-
-
-def test_three_timeouts_raise_agent_failure_after_two_waits(
+def test_call_llm_connection_error_then_good_reply_returns_parsed_output(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FakeClient(timeout(), timeout(), timeout())
+    client = FakeClient(connection_error(), GOOD)
 
+    assert _ask(client, trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_connection_error_then_good_reply_traces_error_then_ok(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(connection_error(), GOOD), trace, backoff_waits.append)
+
+    traced = [(entry.status, entry.error) for entry in read_trace(trace.path)]
+
+    assert traced == [("error", "APIConnectionError: Connection error."), ("ok", None)]
+
+
+def test_call_llm_three_timeouts_raises_agent_failure_naming_the_timeout(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
     with pytest.raises(AgentFailure) as raised:
-        ask(client, trace)
+        _ask(FakeClient(timeout(), timeout(), timeout()), trace, backoff_waits.append)
 
-    assert len(client.calls) == 3
     assert raised.value.attempts == 3
     assert raised.value.error.startswith("APITimeoutError: Request timed out")
+
+
+def test_call_llm_three_timeouts_calls_client_three_times(three_timeouts: FakeClient) -> None:
+    assert len(three_timeouts.calls) == 3
+
+
+@pytest.mark.usefixtures("three_timeouts")
+def test_call_llm_three_timeouts_traces_three_timeout_attempts(trace: StageTrace) -> None:
+    assert _statuses(trace) == ["timeout", "timeout", "timeout"]
+
+
+@pytest.mark.usefixtures("three_timeouts")
+def test_call_llm_three_timeouts_waits_one_then_two_seconds(backoff_waits: list[float]) -> None:
     assert backoff_waits == [1.0, 2.0]
-    assert [entry.status for entry in read_trace(trace.path)] == ["timeout"] * 3
 
 
-def test_context_reaches_the_output_model_gate(trace: StageTrace) -> None:
-    def ask_checked(client: FakeClient, allowed: list[str]) -> CheckedAnswer:
-        return call_llm(
-            client,
-            system="sys",
-            user="usr",
-            output_model=CheckedAnswer,
-            max_tokens=64,
-            trace=trace,
-            prompt_version="answer-v1",
-            context={"allowed": allowed},
-        ).output
+def test_call_llm_context_allowing_the_verdict_passes_the_gate(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    answer = _ask_checked(FakeClient(GOOD), trace, ["approve"], backoff_waits.append)
 
-    assert ask_checked(FakeClient(GOOD), ["approve"]).verdict == "approve"
+    assert answer.verdict == "approve"
+
+
+def test_call_llm_context_rejecting_the_verdict_raises_agent_failure(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
     with pytest.raises(AgentFailure):
-        ask_checked(FakeClient(GOOD, GOOD, GOOD), ["deny"])
-    assert [entry.status for entry in read_trace(trace.path)] == ["ok"] + ["invalid_output"] * 3
+        _ask_checked(FakeClient(GOOD, GOOD, GOOD), trace, ["deny"], backoff_waits.append)
 
 
-def test_fails_loudly_without_model_name(
-    monkeypatch: pytest.MonkeyPatch, trace: StageTrace
+def test_call_llm_context_rejecting_the_verdict_traces_invalid_output(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask_checked(FakeClient(GOOD, GOOD, GOOD), trace, ["deny"], backoff_waits.append)
+
+    assert _statuses(trace) == ["invalid_output", "invalid_output", "invalid_output"]
+
+
+def test_call_llm_without_model_name_raises_key_error(
+    monkeypatch: pytest.MonkeyPatch, trace: StageTrace, backoff_waits: list[float]
 ) -> None:
     monkeypatch.delenv("UNDERWRITING_MODEL")
+
     with pytest.raises(KeyError):
-        ask(FakeClient("{}"), trace)
+        _ask(FakeClient("{}"), trace, backoff_waits.append)
+
+
+def test_call_llm_without_model_name_writes_no_trace(
+    monkeypatch: pytest.MonkeyPatch, trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    monkeypatch.delenv("UNDERWRITING_MODEL")
+
+    with pytest.raises(KeyError):
+        _ask(FakeClient("{}"), trace, backoff_waits.append)
+
     assert not trace.path.exists()
 
 
-def test_detect_env_separates_fake_from_ci(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CI", raising=False)
+# ---------- detect_env ----------
+
+
+def test_detect_env_fake_client_outside_ci_is_local_fake() -> None:
     assert detect_env(FakeClient("{}")) == "local-fake"
+
+
+def test_detect_env_fake_client_in_ci_is_ci(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CI", "true")
+
     assert detect_env(FakeClient("{}")) == "ci"
