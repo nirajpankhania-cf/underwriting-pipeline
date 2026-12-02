@@ -1,151 +1,235 @@
-"""enrichment_agent looks up mock provider records in code, then one model call summarises them."""
-
 import json
 from datetime import date
+from typing import Any
 
 import pytest
 from anthropic import AnthropicFoundry
-from dotenv import load_dotenv
-from fakes import FakeClient
+from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make_trace
 
 from underwriting.agents.enrichment import enrichment_agent, lookup_records
 from underwriting.llm import AgentFailure
-from underwriting.state import (
-    Applicant,
-    EnrichmentInput,
-    Finding,
-    IntakeOutput,
-    PolicyRequest,
-    Vehicle,
-)
+from underwriting.state import EnrichmentInput, EnrichmentOutput, Finding, IntakeOutput
 from underwriting.tracing import StageTrace, read_trace
-
-PRIYA = IntakeOutput(
-    applicant=Applicant(
-        full_name="Priya Shah",
-        date_of_birth=date(1988, 3, 14),
-        licence_years=12,
-        postcode="SW1A 1AA",
-    ),
-    vehicle=Vehicle(make="Toyota", model="Corolla", year=2020, estimated_value=14500.0),
-    policy=PolicyRequest(coverage="comprehensive", annual_mileage=None),
-    missing_fields=["policy.annual_mileage"],
-)
-
-PRIYA_RECORD_IDS = {
-    "claims_history": "claims-001",
-    "credit_band": "credit-001",
-    "location_hazard": "loc-SW1A",
-}
-
-CANNED_REPLY = """{
-  "findings": [
-    {"text": "No claims in the last five years.", "source_ids": ["claims-001"]},
-    {"text": "Medium theft rate for the SW1A area.", "source_ids": ["loc-SW1A"]}
-  ],
-  "data_gaps": ["policy.annual_mileage was not given"]
-}"""
 
 NO_RECORDS_REPLY = """{
   "findings": [],
   "data_gaps": ["claims_history", "credit_band", "location_hazard", "policy.annual_mileage"]
 }"""
 
+ALL_PROVIDERS = ["claims_history", "credit_band", "location_hazard"]
 
-def with_applicant(intake: IntakeOutput, **changes: str | None) -> IntakeOutput:
+# Applicant changes that make a provider lose its match, and the providers that still have data.
+PARTIAL_MATCHES = [
+    ({"full_name": "Nobody Known", "postcode": "ZZ9 9ZZ"}, set()),
+    ({"postcode": "ZZ9 9ZZ"}, {"claims_history", "credit_band"}),
+    ({"full_name": None}, {"location_hazard"}),
+    ({"postcode": "  "}, {"claims_history", "credit_band"}),
+]
+PARTIAL_MATCH_IDS = ["nobody-known", "moved-away", "no-name", "blank-postcode"]
+
+INVALID_REPLIES = ["not json", ENRICHMENT_REPLY.replace("claims-001", "claims-999")]
+INVALID_REPLY_IDS = ["not-json", "cites-record-not-looked-up"]
+
+
+def _with_applicant(intake: IntakeOutput, **changes: str | None) -> IntakeOutput:
     return intake.model_copy(update={"applicant": intake.applicant.model_copy(update=changes)})
 
 
-def sent_message(client: FakeClient) -> dict[str, object]:
-    assert len(client.calls) == 1
+def _sent_message(client: FakeClient) -> dict[str, Any]:
     (message,) = client.calls[0]["messages"]
-    assert message["role"] == "user"
     return dict(json.loads(message["content"]))
 
 
-@pytest.fixture
-def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
+NOBODY = _with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 
 
-def test_lookup_returns_one_record_per_provider_with_lineage() -> None:
-    records = lookup_records(PRIYA)
-
-    assert {r.source: r.record_id for r in records} == PRIYA_RECORD_IDS
-    for record in records:
-        assert record.fixture_version == "2026-12-01"
-        assert record.as_of == date(2026, 11, 30)
-        assert record.data
+@pytest.fixture(scope="module")
+def real_enrichment_output(tmp_path_factory: pytest.TempPathFactory) -> EnrichmentOutput:
+    # One paid call for the whole real-model section.
+    client = AnthropicFoundry(max_retries=0)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "enrichment.jsonl")
+    return enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
 
-def test_lookup_omits_providers_with_no_data() -> None:
-    nobody = with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
-    assert lookup_records(nobody) == []
-
-    moved = with_applicant(PRIYA, postcode="ZZ9 9ZZ")
-    assert {r.source for r in lookup_records(moved)} == {"claims_history", "credit_band"}
-
-    anonymous = with_applicant(PRIYA, full_name=None)
-    assert {r.source for r in lookup_records(anonymous)} == {"location_hazard"}
-
-    blank_postcode = with_applicant(PRIYA, postcode="  ")
-    assert {r.source for r in lookup_records(blank_postcode)} == {"claims_history", "credit_band"}
+# ---------- lookup_records ----------
 
 
-def test_summarises_looked_up_records_in_one_call(fake_model_name: None, trace: StageTrace) -> None:
-    client = FakeClient(CANNED_REPLY)
+def test_lookup_records_returns_one_record_per_provider() -> None:
+    assert {r.source: r.record_id for r in lookup_records(PRIYA)} == PRIYA_RECORD_IDS
+
+
+def test_lookup_records_stamps_fixture_version_on_every_record() -> None:
+    assert {r.fixture_version for r in lookup_records(PRIYA)} == {"2026-12-01"}
+
+
+def test_lookup_records_stamps_as_of_date_on_every_record() -> None:
+    assert {r.as_of for r in lookup_records(PRIYA)} == {date(2026, 11, 30)}
+
+
+def test_lookup_records_every_record_has_data() -> None:
+    assert [bool(r.data) for r in lookup_records(PRIYA)] == [True] * len(PRIYA_RECORD_IDS)
+
+
+@pytest.mark.parametrize(("changes", "expected"), PARTIAL_MATCHES, ids=PARTIAL_MATCH_IDS)
+def test_lookup_records_omits_providers_with_no_data(
+    changes: dict[str, str | None], expected: set[str]
+) -> None:
+    intake = _with_applicant(PRIYA, **changes)
+
+    assert {r.source for r in lookup_records(intake)} == expected
+
+
+# ---------- enrichment_agent ----------
+
+
+def test_enrichment_agent_returns_looked_up_records(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
     assert {r.source: r.record_id for r in output.records} == PRIYA_RECORD_IDS
+
+
+def test_enrichment_agent_returns_findings_from_reply(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
     assert output.findings == [
         Finding(text="No claims in the last five years.", source_ids=["claims-001"]),
         Finding(text="Medium theft rate for the SW1A area.", source_ids=["loc-SW1A"]),
     ]
+
+
+def test_enrichment_agent_returns_data_gaps_from_reply(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
     assert output.data_gaps == ["policy.annual_mileage was not given"]
-    sent = sent_message(client)
-    assert sent["providers_without_data"] == []
-    for record_id in PRIYA_RECORD_IDS.values():
-        assert record_id in json.dumps(sent["records"])
 
 
-def test_unknown_applicant_gets_no_records_and_model_is_told(
+def test_enrichment_agent_makes_one_model_call(fake_model_name: None, trace: StageTrace) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    assert len(client.calls) == 1
+
+
+def test_enrichment_agent_sends_records_in_user_message(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    assert [m["role"] for m in client.calls[0]["messages"]] == ["user"]
+
+
+def test_enrichment_agent_sends_every_looked_up_record_id(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    sent_ids = {r["record_id"] for r in _sent_message(client)["records"]}
+    assert sent_ids == set(PRIYA_RECORD_IDS.values())
+
+
+def test_enrichment_agent_all_providers_found_sends_no_providers_without_data(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    assert _sent_message(client)["providers_without_data"] == []
+
+
+def test_enrichment_agent_unknown_applicant_returns_no_records(
     fake_model_name: None, trace: StageTrace
 ) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
-    nobody = with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 
-    output = enrichment_agent(EnrichmentInput(intake=nobody), client, trace)
+    output = enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
 
     assert output.records == []
+
+
+def test_enrichment_agent_unknown_applicant_returns_no_findings(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(NO_RECORDS_REPLY)
+
+    output = enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
+
     assert output.findings == []
-    sent = sent_message(client)
-    assert sent["records"] == []
-    assert sent["providers_without_data"] == ["claims_history", "credit_band", "location_hazard"]
 
 
-@pytest.mark.parametrize(
-    "reply",
-    ["not json", CANNED_REPLY.replace("claims-001", "claims-999")],
-    ids=["not-json", "cites-record-not-looked-up"],
-)
-def test_rejects_reply_that_is_not_valid_enrichment(
+def test_enrichment_agent_unknown_applicant_sends_no_records(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(NO_RECORDS_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
+
+    assert _sent_message(client)["records"] == []
+
+
+def test_enrichment_agent_unknown_applicant_names_every_provider_without_data(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(NO_RECORDS_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
+
+    assert _sent_message(client)["providers_without_data"] == ALL_PROVIDERS
+
+
+@pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_REPLY_IDS)
+def test_enrichment_agent_three_invalid_replies_raises_agent_failure(
     fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
+
     with pytest.raises(AgentFailure):
         enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace, sleep=backoff_waits.append)
+
+
+@pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_REPLY_IDS)
+def test_enrichment_agent_three_invalid_replies_traces_each_as_invalid_output(
+    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(reply, reply, reply)
+
+    with pytest.raises(AgentFailure):  # the raise is covered by the test above
+        enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace, sleep=backoff_waits.append)
+
     assert [entry.status for entry in read_trace(trace.path)] == ["invalid_output"] * 3
+
+
+# ---------- real model (slow) ----------
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_live_model_summarises_priya_shah_records(trace: StageTrace) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
+def test_real_enrichment_agent_priya_returns_at_least_one_finding(
+    real_enrichment_output: EnrichmentOutput,
+) -> None:
+    assert len(real_enrichment_output.findings) >= 1
 
-    output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
-    print(output)
-    assert len(output.findings) >= 1
-    assert any("mileage" in gap for gap in output.data_gaps)
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_enrichment_agent_priya_reports_mileage_as_data_gap(
+    real_enrichment_output: EnrichmentOutput,
+) -> None:
+    assert any("mileage" in gap for gap in real_enrichment_output.data_gaps)

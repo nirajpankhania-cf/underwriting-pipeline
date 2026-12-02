@@ -1,90 +1,93 @@
-"""intake_agent turns a raw application into an IntakeOutput through one model call."""
-
 import json
-from datetime import date
 
 import pytest
 from anthropic import AnthropicFoundry
-from dotenv import load_dotenv
-from fakes import FakeClient
+from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
 
 from underwriting.agents.intake import intake_agent
 from underwriting.llm import AgentFailure
-from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
+from underwriting.state import IntakeInput, IntakeOutput
 from underwriting.tracing import StageTrace
 
-APPLICATION = {
-    "applicant": {
-        "name": "Priya Shah",
-        "dob": "1988-03-14",
-        "years_licensed": 12,
-        "postcode": "SW1A 1AA",
-    },
-    "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "value_gbp": 14500},
-    "cover": "comprehensive",
+INVALID_REPLIES = {
+    "not-json": "not json",
+    "unknown-missing-field": INTAKE_REPLY.replace("policy.annual_mileage", "policy.mileage"),
 }
 
-CANNED_REPLY = """{
-  "applicant": {"full_name": "Priya Shah", "date_of_birth": "1988-03-14",
-                "licence_years": 12, "postcode": "SW1A 1AA"},
-  "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "estimated_value": 14500},
-  "policy": {"coverage": "comprehensive", "annual_mileage": null},
-  "missing_fields": ["policy.annual_mileage"]
-}"""
 
-EXPECTED = IntakeOutput(
-    applicant=Applicant(
-        full_name="Priya Shah",
-        date_of_birth=date(1988, 3, 14),
-        licence_years=12,
-        postcode="SW1A 1AA",
-    ),
-    vehicle=Vehicle(make="Toyota", model="Corolla", year=2020, estimated_value=14500.0),
-    policy=PolicyRequest(coverage="comprehensive", annual_mileage=None),
-    missing_fields=["policy.annual_mileage"],
-)
+@pytest.fixture(scope="module")
+def real_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
+    # One real call per module; the slow tests below each read one fact from it.
+    client = AnthropicFoundry(max_retries=0)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "intake.jsonl")
+    return intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
 
-@pytest.fixture
-def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
+# ---------- intake_agent ----------
 
 
-def test_normalises_application_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
-    client = FakeClient(CANNED_REPLY)
+def test_intake_agent_valid_reply_returns_parsed_output(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(INTAKE_REPLY)
 
     output = intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
-    assert output == EXPECTED
+    assert output == PRIYA
+
+
+def test_intake_agent_valid_reply_makes_one_call(fake_model_name: None, trace: StageTrace) -> None:
+    client = FakeClient(INTAKE_REPLY)
+
+    intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
+
     assert len(client.calls) == 1
+
+
+def test_intake_agent_sends_application_as_json_user_message(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(INTAKE_REPLY)
+
+    intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
+
     assert client.calls[0]["messages"] == [{"role": "user", "content": json.dumps(APPLICATION)}]
 
 
-@pytest.mark.parametrize(
-    "reply",
-    ["not json", CANNED_REPLY.replace("policy.annual_mileage", "policy.mileage")],
-    ids=["not-json", "unknown-missing-field"],
-)
-def test_rejects_reply_that_is_not_valid_intake(
-    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+@pytest.mark.parametrize("reply", INVALID_REPLIES.values(), ids=INVALID_REPLIES.keys())
+def test_intake_agent_three_invalid_replies_raises_agent_failure(
+    fake_model_name: None, trace: StageTrace, backoff_waits: list[float], reply: str
 ) -> None:
     client = FakeClient(reply, reply, reply)
+
     with pytest.raises(AgentFailure):
         intake_agent(
             IntakeInput(raw_application=APPLICATION), client, trace, sleep=backoff_waits.append
         )
 
 
+# ---------- real model (slow) ----------
+
+
 @pytest.mark.slow
 @pytest.mark.eval
-def test_live_model_normalises_the_application(trace: StageTrace) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
+def test_real_intake_agent_copies_full_name(real_intake: IntakeOutput) -> None:
+    assert real_intake.applicant.full_name == "Priya Shah"
 
-    output = intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
-    print(output)
-    assert output.applicant.full_name == "Priya Shah"
-    assert output.vehicle.make == "Toyota"
-    assert output.policy.coverage == "comprehensive"
-    assert "policy.annual_mileage" in output.missing_fields
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_intake_agent_copies_vehicle_make(real_intake: IntakeOutput) -> None:
+    assert real_intake.vehicle.make == "Toyota"
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_intake_agent_copies_coverage(real_intake: IntakeOutput) -> None:
+    assert real_intake.policy.coverage == "comprehensive"
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_intake_agent_reports_annual_mileage_missing(real_intake: IntakeOutput) -> None:
+    assert "policy.annual_mileage" in real_intake.missing_fields

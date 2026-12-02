@@ -1,12 +1,10 @@
-"""recommendation_agent decides a hand-written intake, findings and risk triple in one call."""
-
 import json
 from datetime import date
+from typing import Any
 
 import pytest
 from anthropic import AnthropicFoundry
-from dotenv import load_dotenv
-from fakes import FakeClient
+from conftest import RECOMMENDATION_REPLY, FakeClient, make_trace
 
 from underwriting.agents.recommendation import PROMPT_VERSION, recommendation_agent
 from underwriting.llm import AgentFailure
@@ -23,8 +21,7 @@ from underwriting.state import (
 )
 from underwriting.tracing import StageTrace, read_trace
 
-CITED_IDS = ["claims-001", "loc-SW1A"]
-
+# Unlike conftest's PRIYA, this intake is complete: mileage given, nothing missing.
 INTAKE = IntakeOutput(
     applicant=Applicant(
         full_name="Priya Shah",
@@ -61,11 +58,8 @@ RISK = RiskOutput(
 INPUT = RecommendationInput(intake=INTAKE, findings=FINDINGS, risk=RISK)
 INCOMPLETE_INPUT = RecommendationInput(intake=INCOMPLETE_INTAKE, findings=FINDINGS, risk=RISK)
 
-CANNED_REPLY = """{
-  "decision": "approve",
-  "reasons": ["No claims in five years.", "The overall risk score of 25 is low."],
-  "conditions": ["Vehicle kept in a locked garage overnight."]
-}"""
+# The record ids the findings cite, unique, in first-seen order.
+CITED_IDS = ["claims-001", "loc-SW1A"]
 
 EXPECTED = RecommendationOutput(
     decision="approve",
@@ -73,77 +67,159 @@ EXPECTED = RecommendationOutput(
     conditions=["Vehicle kept in a locked garage overnight."],
 )
 
-
-@pytest.fixture
-def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
-
-
-def test_recommends_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
-    client = FakeClient(CANNED_REPLY)
-
-    output = recommendation_agent(INPUT, client, trace)
-
-    assert output == EXPECTED
-    assert len(client.calls) == 1
-    (message,) = client.calls[0]["messages"]
-    sent = json.loads(message["content"])
-    assert set(sent) == {"intake", "findings", "risk"}
-    assert sent["intake"]["applicant"]["full_name"] == "Priya Shah"
-    assert len(sent["findings"]) == 2
-    assert sent["risk"]["overall_score"] == 25
-
-
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "not json",
-        CANNED_REPLY.replace('"approve"', '"maybe"'),
-        CANNED_REPLY.replace(
-            '["No claims in five years.", "The overall risk score of 25 is low."]', "[]"
-        ),
+# What the code guardrail turns EXPECTED into when a required field is missing.
+REFERRED = RecommendationOutput(
+    decision="refer",
+    reasons=[
+        *EXPECTED.reasons,
+        "Referred because required fields are missing: policy.annual_mileage.",
     ],
-    ids=["not-json", "decision-maybe", "empty-reasons"],
+    conditions=EXPECTED.conditions,
 )
-def test_rejects_reply_that_is_not_valid_recommendation(
-    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+
+INVALID_REPLIES = [
+    "not json",
+    RECOMMENDATION_REPLY.replace('"approve"', '"maybe"'),
+    RECOMMENDATION_REPLY.replace(
+        '["No claims in five years.", "The overall risk score of 25 is low."]', "[]"
+    ),
+]
+INVALID_IDS = ["not-json", "decision-maybe", "empty-reasons"]
+
+
+def _sent(client: FakeClient) -> dict[str, Any]:
+    (message,) = client.calls[0]["messages"]
+    return json.loads(message["content"])
+
+
+# ---------- recommendation_agent ----------
+
+
+def test_recommendation_agent_valid_reply_returns_parsed_output(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    assert recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace) == EXPECTED
+
+
+def test_recommendation_agent_valid_reply_makes_one_call(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert len(client.calls) == 1
+
+
+def test_recommendation_agent_sends_intake_findings_risk_keys(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert set(_sent(client)) == {"intake", "findings", "risk"}
+
+
+def test_recommendation_agent_sends_applicant_name(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert _sent(client)["intake"]["applicant"]["full_name"] == "Priya Shah"
+
+
+def test_recommendation_agent_sends_every_finding(fake_model_name: None, trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert len(_sent(client)["findings"]) == len(FINDINGS)
+
+
+def test_recommendation_agent_sends_overall_risk_score(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert _sent(client)["risk"]["overall_score"] == 25
+
+
+@pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_IDS)
+def test_recommendation_agent_three_invalid_replies_raises_agent_failure(
+    fake_model_name: None, trace: StageTrace, backoff_waits: list[float], reply: str
 ) -> None:
     client = FakeClient(reply, reply, reply)
+
     with pytest.raises(AgentFailure):
         recommendation_agent(INPUT, client, trace, sleep=backoff_waits.append)
 
 
-def test_missing_field_forces_refer(fake_model_name: None, trace: StageTrace) -> None:
-    output = recommendation_agent(INCOMPLETE_INPUT, FakeClient(CANNED_REPLY), trace)
-
-    assert output.decision == "refer"
-    assert output.reasons[:2] == EXPECTED.reasons
-    assert "policy.annual_mileage" in output.reasons[-1]
-    assert output.conditions == EXPECTED.conditions
-
-
-def test_trace_entry_is_ok_and_cites_the_findings_records(
+def test_recommendation_agent_missing_field_refers_with_the_field_named(
     fake_model_name: None, trace: StageTrace
 ) -> None:
-    recommendation_agent(INPUT, FakeClient(CANNED_REPLY), trace)
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    output = recommendation_agent(INCOMPLETE_INPUT, client, trace)
+
+    assert output == REFERRED
+
+
+def test_recommendation_agent_valid_reply_traces_ok_with_no_error(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
-    assert entry.status == "ok"
-    assert entry.error is None
+
+    assert (entry.status, entry.error) == ("ok", None)
+
+
+def test_recommendation_agent_traces_the_cited_record_ids(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
+
+    (entry,) = read_trace(trace.path)
+
     assert entry.source_ids == CITED_IDS
+
+
+def test_recommendation_agent_traces_the_prompt_version(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
+
+    (entry,) = read_trace(trace.path)
+
     assert entry.prompt_version == PROMPT_VERSION
+
+
+# ---------- real model (slow) ----------
+
+
+@pytest.fixture(scope="module")
+def real_output(tmp_path_factory: pytest.TempPathFactory) -> RecommendationOutput:
+    # One paid call per module; every real test below reads this cached output.
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "recommendation.jsonl")
+    return recommendation_agent(INPUT, AnthropicFoundry(max_retries=0), trace)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_live_model_recommends_complete_case(trace: StageTrace) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
+def test_real_recommendation_agent_complete_case_returns_a_known_decision(
+    real_output: RecommendationOutput,
+) -> None:
+    assert real_output.decision in {"approve", "deny", "refer"}
 
-    output = recommendation_agent(INPUT, client, trace)
 
-    print(output)
-    (entry,) = trace.entries
-    print(f"input_tokens={entry.input_tokens} output_tokens={entry.output_tokens}")
-    assert output.decision in {"approve", "deny", "refer"}
-    assert len(output.reasons) >= 1
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_recommendation_agent_complete_case_gives_at_least_one_reason(
+    real_output: RecommendationOutput,
+) -> None:
+    assert len(real_output.reasons) >= 1

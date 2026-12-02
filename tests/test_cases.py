@@ -1,94 +1,159 @@
-"""The three mock applications differ clearly and each reaches its expected decision."""
-
 from pathlib import Path
+from typing import Any
 
 import pytest
 from anthropic import AnthropicFoundry
-from dotenv import load_dotenv
+from conftest import make_trace
 
 from underwriting.agents.enrichment import lookup_records
 from underwriting.agents.intake import intake_agent
 from underwriting.cases import load_cases
 from underwriting.pipeline import run_case
-from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
-from underwriting.tracing import StageTrace, read_trace
+from underwriting.state import (
+    Applicant,
+    CaseRecord,
+    IntakeInput,
+    IntakeOutput,
+    PolicyRequest,
+    Vehicle,
+)
+from underwriting.tracing import TraceEntry, read_trace
 
 EXPECTED = {"low-risk": "approve", "high-risk": "deny", "borderline": "refer"}
+CASE_IDS = list(EXPECTED)
+COMPLETE = ["low-risk", "high-risk"]
+# The two fields the borderline application leaves out, as dotted paths.
+OPTIONAL = {"applicant.years_licensed", "annual_mileage"}
+ALL_SOURCES = {"claims_history", "credit_band", "location_hazard"}
+GAPS = ["applicant.licence_years", "policy.annual_mileage"]
+RealRun = tuple[CaseRecord, list[TraceEntry]]
 
 
-def test_three_cases_with_three_different_expected_decisions() -> None:
-    cases = load_cases()
-
-    assert {case_id: case.expected_decision for case_id, case in cases.items()} == EXPECTED
-    for case in cases.values():
-        assert case.application["applicant"]["name"]
-        assert case.application["vehicle"]["make"]
+def _optional_fields_given(application: dict[str, Any]) -> set[str]:
+    applicant = {f"applicant.{key}" for key in application["applicant"]}
+    return OPTIONAL & (applicant | set(application))
 
 
-def test_borderline_case_omits_fields_the_other_two_give() -> None:
-    cases = load_cases()
-    complete = ("low-risk", "high-risk")
-
-    for case_id in complete:
-        assert "years_licensed" in cases[case_id].application["applicant"]
-        assert "annual_mileage" in cases[case_id].application
-    assert "years_licensed" not in cases["borderline"].application["applicant"]
-    assert "annual_mileage" not in cases["borderline"].application
-
-
-@pytest.mark.parametrize("case_id", list(EXPECTED))
-def test_enrichment_fixture_knows_every_applicant(case_id: str) -> None:
-    """Low and high risk have all three providers; borderline has no claims history."""
-    application = load_cases()[case_id].application
-    applicant = application["applicant"]
-    # Intake output built by hand: the lookup needs no model call.
-    intake = IntakeOutput(
+def _intake_for(case_id: str) -> IntakeOutput:
+    # Built by hand from the raw application: the lookup needs no model call.
+    applicant = load_cases()[case_id].application["applicant"]
+    return IntakeOutput(
         applicant=Applicant(full_name=applicant["name"], postcode=applicant["postcode"]),
         vehicle=Vehicle(),
         policy=PolicyRequest(),
         missing_fields=[],
     )
 
-    sources = {record.source for record in lookup_records(intake)}
 
-    if case_id == "borderline":
-        assert sources == {"credit_band", "location_hazard"}
-    else:
-        assert sources == {"claims_history", "credit_band", "location_hazard"}
+def _run_real(case_id: str, client: AnthropicFoundry, root: Path) -> RealRun:
+    application = load_cases()[case_id].application
+    record = run_case(
+        case_id, application, client, cases_dir=root / "cases", traces_dir=root / "traces"
+    )
+    return record, read_trace(root / "traces" / f"{case_id}.jsonl")
+
+
+# ---------- load_cases ----------
+
+
+def test_load_cases_three_cases_map_to_three_different_decisions() -> None:
+    cases = load_cases()
+
+    assert {case_id: case.expected_decision for case_id, case in cases.items()} == EXPECTED
+
+
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_load_cases_every_case_has_an_applicant_name(case_id: str) -> None:
+    assert load_cases()[case_id].application["applicant"]["name"]
+
+
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_load_cases_every_case_has_a_vehicle_make(case_id: str) -> None:
+    assert load_cases()[case_id].application["vehicle"]["make"]
+
+
+@pytest.mark.parametrize("case_id", COMPLETE, ids=COMPLETE)
+def test_load_cases_complete_case_gives_both_optional_fields(case_id: str) -> None:
+    assert _optional_fields_given(load_cases()[case_id].application) == OPTIONAL
+
+
+def test_load_cases_borderline_case_omits_both_optional_fields() -> None:
+    assert _optional_fields_given(load_cases()["borderline"].application) == set()
+
+
+# ---------- lookup_records ----------
+
+
+@pytest.mark.parametrize(
+    ("case_id", "sources"),
+    [
+        ("low-risk", ALL_SOURCES),
+        ("high-risk", ALL_SOURCES),
+        ("borderline", ALL_SOURCES - {"claims_history"}),
+    ],
+    ids=CASE_IDS,
+)
+def test_lookup_records_mock_applicant_finds_its_fixture_sources(
+    case_id: str, sources: set[str]
+) -> None:
+    assert {record.source for record in lookup_records(_intake_for(case_id))} == sources
+
+
+# ---------- real model (slow) ----------
+
+
+@pytest.fixture(scope="module")
+def real_runs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[str, RealRun]:
+    client = AnthropicFoundry(max_retries=0)
+    root = tmp_path_factory.mktemp("runs")
+    return {case_id: _run_real(case_id, client, root) for case_id in CASE_IDS}
+
+
+@pytest.fixture(scope="module")
+def real_borderline_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
+    client = AnthropicFoundry(max_retries=0)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
+    application = load_cases()["borderline"].application
+    return intake_agent(IntakeInput(raw_application=application), client, trace)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-@pytest.mark.parametrize("case_id", list(EXPECTED))
-def test_live_case_reaches_its_expected_decision(case_id: str, tmp_path: Path) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
-    case = load_cases()[case_id]
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_real_run_case_reaches_the_expected_decision(
+    real_runs: dict[str, RealRun], case_id: str
+) -> None:
+    record, _ = real_runs[case_id]
 
-    record = run_case(
-        case_id,
-        case.application,
-        client,
-        cases_dir=tmp_path / "cases",
-        traces_dir=tmp_path / "traces",
-    )
+    assert record.decision == EXPECTED[case_id]
 
-    print(record.recommendation)
-    assert record.decision == case.expected_decision
-    entries = read_trace(tmp_path / "traces" / f"{case_id}.jsonl")
+
+@pytest.mark.slow
+@pytest.mark.eval
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_real_run_case_four_stages_all_ok(real_runs: dict[str, RealRun], case_id: str) -> None:
+    _, entries = real_runs[case_id]
+
     assert [entry.status for entry in entries] == ["ok"] * 4
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_real_run_case_every_attempt_has_a_positive_cost(
+    real_runs: dict[str, RealRun], case_id: str
+) -> None:
+    _, entries = real_runs[case_id]
+
     assert all(entry.cost_usd is not None and entry.cost_usd > 0 for entry in entries)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_live_intake_reports_the_borderline_gaps(trace: StageTrace) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
-    application = load_cases()["borderline"].application
-
-    output = intake_agent(IntakeInput(raw_application=application), client, trace)
-
-    print(output)
-    assert "applicant.licence_years" in output.missing_fields
-    assert "policy.annual_mileage" in output.missing_fields
+@pytest.mark.parametrize("gap", GAPS, ids=["licence_years", "annual_mileage"])
+def test_real_intake_agent_borderline_reports_the_gap(
+    real_borderline_intake: IntakeOutput, gap: str
+) -> None:
+    assert gap in real_borderline_intake.missing_fields
