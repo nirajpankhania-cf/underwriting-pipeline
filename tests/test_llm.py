@@ -4,7 +4,7 @@ import pytest
 from fakes import FakeClient, connection_error, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import AgentFailure, call_llm, detect_env
+from underwriting.llm import AgentFailure, Sleep, call_llm, detect_env
 from underwriting.tracing import StageTrace, read_trace
 
 GOOD = '{"verdict": "approve", "score": 7}'
@@ -31,7 +31,11 @@ def model_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
 
 
-def ask(client: FakeClient, trace: StageTrace) -> Answer:
+def no_sleep(_: float) -> None:
+    pass
+
+
+def ask(client: FakeClient, trace: StageTrace, sleep: Sleep = no_sleep) -> Answer:
     result = call_llm(
         client,
         system="sys",
@@ -40,6 +44,7 @@ def ask(client: FakeClient, trace: StageTrace) -> Answer:
         max_tokens=64,
         trace=trace,
         prompt_version="answer-v1",
+        sleep=sleep,
     )
     return result.output
 
@@ -102,7 +107,7 @@ def test_invalid_replies_are_traced_as_failed_attempts_with_backoff(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
     with pytest.raises(AgentFailure):
-        ask(FakeClient("not json", "not json", "not json"), trace)
+        ask(FakeClient("not json", "not json", "not json"), trace, backoff_waits.append)
 
     entries = read_trace(trace.path)
     assert [entry.attempt for entry in entries] == [1, 2, 3]
@@ -119,7 +124,7 @@ def test_timeout_then_success_recovers_and_traces_both_attempts(
 ) -> None:
     client = FakeClient(timeout(), GOOD)
 
-    assert ask(client, trace) == Answer(verdict="approve", score=7)
+    assert ask(client, trace, backoff_waits.append) == Answer(verdict="approve", score=7)
 
     assert len(client.calls) == 2
     first, second = read_trace(trace.path)
@@ -144,7 +149,7 @@ def test_three_timeouts_raise_agent_failure_after_two_waits(
     client = FakeClient(timeout(), timeout(), timeout())
 
     with pytest.raises(AgentFailure) as raised:
-        ask(client, trace)
+        ask(client, trace, backoff_waits.append)
 
     assert len(client.calls) == 3
     assert raised.value.attempts == 3
@@ -164,6 +169,7 @@ def test_context_reaches_the_output_model_gate(trace: StageTrace) -> None:
             trace=trace,
             prompt_version="answer-v1",
             context={"allowed": allowed},
+            sleep=no_sleep,
         ).output
 
     assert ask_checked(FakeClient(GOOD), ["approve"]).verdict == "approve"

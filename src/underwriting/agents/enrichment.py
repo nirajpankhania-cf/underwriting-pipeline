@@ -1,6 +1,7 @@
 """Enrichment agent: code looks up mock provider data, one model call summarises it."""
 
 import json
+import time
 from collections.abc import Callable
 from datetime import date
 from importlib.resources import files
@@ -8,7 +9,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import LLMClient, call_llm
+from underwriting.llm import LLMClient, Sleep, call_llm
 from underwriting.state import (
     Applicant,
     EnrichmentInput,
@@ -105,7 +106,7 @@ class _EnrichmentReply(BaseModel):
 
 
 def enrichment_agent(
-    data: EnrichmentInput, client: LLMClient, trace: StageTrace
+    data: EnrichmentInput, client: LLMClient, trace: StageTrace, *, sleep: Sleep = time.sleep
 ) -> EnrichmentOutput:
     """Look up records, then one model call for findings and gaps. Raises AgentFailure."""
     records = lookup_records(data.intake)
@@ -124,6 +125,7 @@ def enrichment_agent(
         max_tokens=1024,
         trace=trace,
         prompt_version=PROMPT_VERSION,
+        sleep=sleep,
         source_ids=record_ids,
         context={"record_ids": record_ids},
     )

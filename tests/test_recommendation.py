@@ -106,10 +106,11 @@ def test_recommends_from_one_call(fake_model_name: None, trace: StageTrace) -> N
     ids=["not-json", "decision-maybe", "empty-reasons"],
 )
 def test_rejects_reply_that_is_not_valid_recommendation(
-    fake_model_name: None, trace: StageTrace, reply: str
+    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
+    client = FakeClient(reply, reply, reply)
     with pytest.raises(AgentFailure):
-        recommendation_agent(INPUT, FakeClient(reply, reply, reply), trace)
+        recommendation_agent(INPUT, client, trace, sleep=backoff_waits.append)
 
 
 def test_missing_field_forces_refer(fake_model_name: None, trace: StageTrace) -> None:

@@ -130,10 +130,11 @@ def test_unknown_applicant_gets_no_records_and_model_is_told(
     ids=["not-json", "cites-record-not-looked-up"],
 )
 def test_rejects_reply_that_is_not_valid_enrichment(
-    fake_model_name: None, trace: StageTrace, reply: str
+    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
+    client = FakeClient(reply, reply, reply)
     with pytest.raises(AgentFailure):
-        enrichment_agent(EnrichmentInput(intake=PRIYA), FakeClient(reply, reply, reply), trace)
+        enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace, sleep=backoff_waits.append)
     assert [entry.status for entry in read_trace(trace.path)] == ["invalid_output"] * 3
 
 

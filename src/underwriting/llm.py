@@ -2,8 +2,9 @@
 
 import json
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from time import sleep
 from typing import Any, Generic, Protocol, TypeAlias, TypeVar
 
 import structlog
@@ -20,6 +21,7 @@ TIMEOUT_SECONDS = 30.0
 log = structlog.get_logger()
 
 T = TypeVar("T", bound=BaseModel)
+Sleep: TypeAlias = Callable[[float], None]  # waits between attempts; tests pass a fake
 
 
 class _Messages(Protocol):
@@ -87,6 +89,7 @@ def call_llm(
     source_ids: list[str] | None = None,
     context: dict[str, Any] | None = None,
     timeout: float = TIMEOUT_SECONDS,
+    sleep: Sleep = time.sleep,
 ) -> LLMResult[T]:
     """Call the model up to MAX_ATTEMPTS times with backoff and return its parsed output.
 

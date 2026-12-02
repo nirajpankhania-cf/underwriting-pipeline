@@ -66,11 +66,13 @@ def test_normalises_application_from_one_call(fake_model_name: None, trace: Stag
     ids=["not-json", "unknown-missing-field"],
 )
 def test_rejects_reply_that_is_not_valid_intake(
-    fake_model_name: None, trace: StageTrace, reply: str
+    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
     with pytest.raises(AgentFailure):
-        intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
+        intake_agent(
+            IntakeInput(raw_application=APPLICATION), client, trace, sleep=backoff_waits.append
+        )
 
 
 @pytest.mark.live

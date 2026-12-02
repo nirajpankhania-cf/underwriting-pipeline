@@ -100,10 +100,11 @@ def test_scores_input_from_one_call(fake_model_name: None, trace: StageTrace) ->
     ids=["not-json", "overall-score-out-of-range"],
 )
 def test_rejects_reply_that_is_not_valid_risk_output(
-    fake_model_name: None, trace: StageTrace, reply: str
+    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
+    client = FakeClient(reply, reply, reply)
     with pytest.raises(AgentFailure):
-        risk_scoring_agent(INPUT, FakeClient(reply, reply, reply), trace)
+        risk_scoring_agent(INPUT, client, trace, sleep=backoff_waits.append)
 
 
 def test_trace_entry_is_ok_and_cites_the_records(fake_model_name: None, trace: StageTrace) -> None:

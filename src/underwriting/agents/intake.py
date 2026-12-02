@@ -1,8 +1,9 @@
 """Intake agent: one model call that normalises a raw application into IntakeOutput."""
 
 import json
+import time
 
-from underwriting.llm import LLMClient, call_llm
+from underwriting.llm import LLMClient, Sleep, call_llm
 from underwriting.state import INTAKE_FIELDS, IntakeInput, IntakeOutput
 from underwriting.tracing import StageTrace
 
@@ -32,7 +33,9 @@ Rules:
 """
 
 
-def intake_agent(data: IntakeInput, client: LLMClient, trace: StageTrace) -> IntakeOutput:
+def intake_agent(
+    data: IntakeInput, client: LLMClient, trace: StageTrace, *, sleep: Sleep = time.sleep
+) -> IntakeOutput:
     """Normalise one raw application. Raises AgentFailure if no reply fits."""
     result = call_llm(
         client,
@@ -42,5 +45,6 @@ def intake_agent(data: IntakeInput, client: LLMClient, trace: StageTrace) -> Int
         max_tokens=1024,
         trace=trace,
         prompt_version=PROMPT_VERSION,
+        sleep=sleep,
     )
     return result.output

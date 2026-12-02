@@ -17,6 +17,7 @@ from test_recommendation import CANNED_REPLY as RECOMMENDATION_REPLY
 from test_risk_scoring import CANNED_REPLY as RISK_REPLY
 from test_risk_scoring import EXPECTED as EXPECTED_RISK
 
+from underwriting.llm import Sleep
 from underwriting.pipeline import run_case
 from underwriting.state import CaseRecord, Escalation
 
@@ -40,7 +41,13 @@ def read_case(tmp_path: Path) -> CaseRecord:
     return CaseRecord.model_validate_json((tmp_path / "cases" / f"{CASE_ID}.json").read_text())
 
 
-def run(tmp_path: Path, client: FakeClient) -> tuple[CaseRecord, list[EventDict]]:
+def no_sleep(_: float) -> None:
+    pass
+
+
+def run(
+    tmp_path: Path, client: FakeClient, sleep: Sleep = no_sleep
+) -> tuple[CaseRecord, list[EventDict]]:
     """No exception may escape run_case: a failure is an outcome, not a crash."""
     with capture_logs(processors=[merge_contextvars]) as events:
         record = run_case(
@@ -49,6 +56,7 @@ def run(tmp_path: Path, client: FakeClient) -> tuple[CaseRecord, list[EventDict]
             client,
             cases_dir=tmp_path / "cases",
             traces_dir=tmp_path / "traces",
+            sleep=sleep,
         )
     return record, events
 
@@ -62,7 +70,7 @@ def test_one_timeout_in_risk_scoring_is_retried_and_the_case_completes(
 ) -> None:
     client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
 
-    record, events = run(tmp_path, client)
+    record, events = run(tmp_path, client, backoff_waits.append)
 
     assert record.status == "completed"
     assert record.escalation is None
@@ -94,7 +102,7 @@ def test_risk_scoring_timing_out_three_times_refers_the_case_to_a_human(
 ) -> None:
     client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), timeout(), timeout())
 
-    record, events = run(tmp_path, client)
+    record, events = run(tmp_path, client, backoff_waits.append)
 
     assert len(client.calls) == 5  # three risk scoring attempts; recommendation never called
     assert record.status == "escalated"

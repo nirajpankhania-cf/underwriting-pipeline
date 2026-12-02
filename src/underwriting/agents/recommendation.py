@@ -1,8 +1,9 @@
 """Recommendation agent: one model call that turns intake, findings and risk into a decision."""
 
 import json
+import time
 
-from underwriting.llm import LLMClient, call_llm
+from underwriting.llm import LLMClient, Sleep, call_llm
 from underwriting.state import Finding, RecommendationInput, RecommendationOutput
 from underwriting.tracing import StageTrace
 
@@ -32,7 +33,7 @@ Rules:
 
 
 def recommendation_agent(
-    data: RecommendationInput, client: LLMClient, trace: StageTrace
+    data: RecommendationInput, client: LLMClient, trace: StageTrace, *, sleep: Sleep = time.sleep
 ) -> RecommendationOutput:
     """Decide one application from its intake, findings and risk. Raises AgentFailure."""
     user = {
@@ -48,6 +49,7 @@ def recommendation_agent(
         max_tokens=2048,
         trace=trace,
         prompt_version=PROMPT_VERSION,
+        sleep=sleep,
         source_ids=_cited_record_ids(data.findings),
     )
     return _refer_if_incomplete(result.output, data.intake.missing_fields)

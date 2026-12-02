@@ -9,6 +9,7 @@ Only this module reads or writes the record. Each stage gets a typed input holdi
 just the sections it may read, and its output is written to its own section once.
 """
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
 from underwriting.agents.recommendation import recommendation_agent
 from underwriting.agents.risk_scoring import risk_scoring_agent
-from underwriting.llm import AgentFailure, LLMClient, detect_env
+from underwriting.llm import AgentFailure, LLMClient, Sleep, detect_env
 from underwriting.state import (
     STAGES,
     CaseRecord,
@@ -52,6 +53,7 @@ class Run:
     cases_dir: Path
     traces_dir: Path
     env: Env
+    sleep: Sleep
     traces: list[StageTrace] = field(default_factory=list)
 
 
@@ -62,9 +64,10 @@ def run_case(
     *,
     cases_dir: Path,
     traces_dir: Path,
+    sleep: Sleep = time.sleep,
 ) -> CaseRecord:
     """Run the four stages for one application and return the completed or escalated record."""
-    run = Run(client, cases_dir, traces_dir, detect_env(client))
+    run = Run(client, cases_dir, traces_dir, detect_env(client), sleep)
     record = CaseRecord(
         case_id=case_id,
         trace_id=uuid4().hex,
@@ -96,17 +99,17 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
     """The fixed chain. Each stage reads earlier sections and writes its own once."""
     with _stage(run, record, "intake", reads=["raw_application"]) as trace:
         data = IntakeInput(raw_application=record.raw_application)
-        record.intake = intake_agent(data, run.client, trace)
+        record.intake = intake_agent(data, run.client, trace, sleep=run.sleep)
 
     with _stage(run, record, "enrichment", reads=["intake"]) as trace:
         enrichment_data = EnrichmentInput(intake=_written(record.intake))
-        record.enrichment = enrichment_agent(enrichment_data, run.client, trace)
+        record.enrichment = enrichment_agent(enrichment_data, run.client, trace, sleep=run.sleep)
 
     with _stage(run, record, "risk_scoring", reads=["intake", "enrichment"]) as trace:
         risk_data = RiskScoringInput(
             intake=_written(record.intake), enrichment=_written(record.enrichment)
         )
-        record.risk = risk_scoring_agent(risk_data, run.client, trace)
+        record.risk = risk_scoring_agent(risk_data, run.client, trace, sleep=run.sleep)
 
     reads = ["intake", "enrichment.findings", "risk"]  # docs/DESIGN.md reads table
     with _stage(run, record, "recommendation", reads=reads) as trace:
@@ -115,7 +118,9 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
             findings=_written(record.enrichment).findings,
             risk=_checked(_written(record.risk)),
         )
-        record.recommendation = recommendation_agent(recommendation_data, run.client, trace)
+        record.recommendation = recommendation_agent(
+            recommendation_data, run.client, trace, sleep=run.sleep
+        )
 
 
 @contextmanager
