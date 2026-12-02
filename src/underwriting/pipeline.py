@@ -1,5 +1,7 @@
 """Orchestrator: runs the agents in a fixed order through the case record.
 
+The order so far is intake, enrichment, then risk scoring.
+
 Only this module reads or writes the record. Each stage gets a typed input holding
 just the sections it may read, and its output is written to its own section once.
 """
@@ -18,8 +20,9 @@ from structlog.contextvars import bound_contextvars
 
 from underwriting.agents.enrichment import run_enrichment
 from underwriting.agents.intake import run_intake
+from underwriting.agents.risk_scoring import run_risk_scoring
 from underwriting.llm import InvalidOutput, LLMClient, detect_env
-from underwriting.state import CaseRecord, EnrichmentInput, IntakeInput, Stage
+from underwriting.state import CaseRecord, EnrichmentInput, IntakeInput, RiskScoringInput, Stage
 from underwriting.tracing import Env, StageTrace
 
 log = structlog.get_logger()
@@ -46,7 +49,7 @@ def run_case(
     cases_dir: Path,
     traces_dir: Path,
 ) -> CaseRecord:
-    """Run intake then enrichment for one application and return the saved record."""
+    """Run intake, enrichment, then risk scoring for one application and return the record."""
     run = Run(client, cases_dir, traces_dir, detect_env(client))
     record = CaseRecord(
         case_id=case_id,
@@ -66,6 +69,12 @@ def run_case(
         with _stage(run, record, "enrichment", reads=["intake"]) as trace:
             enrichment_data = EnrichmentInput(intake=_written(record.intake))
             record.enrichment = run_enrichment(enrichment_data, run.client, trace)
+
+        with _stage(run, record, "risk_scoring", reads=["intake", "enrichment"]) as trace:
+            risk_data = RiskScoringInput(
+                intake=_written(record.intake), enrichment=_written(record.enrichment)
+            )
+            record.risk = run_risk_scoring(risk_data, run.client, trace)
 
         log.info(
             "case_completed",
