@@ -192,7 +192,7 @@ def test_recommendation_output_empty_reasons_raises() -> None:
 
 def test_enrichment_input_risk_section_raises() -> None:
     with pytest.raises(ValidationError):
-        EnrichmentInput(intake=_intake(), risk=_risk())  # type: ignore[call-arg]
+        EnrichmentInput.model_validate({"intake": _intake(), "risk": _risk()})
 
 
 # ---------- RecommendationInput ----------
@@ -208,7 +208,9 @@ def test_recommendation_input_findings_only_kept() -> None:
 
 def test_recommendation_input_whole_enrichment_section_raises() -> None:
     with pytest.raises(ValidationError):
-        RecommendationInput(intake=_intake(), enrichment=_enrichment(), risk=_risk())  # type: ignore[call-arg]
+        RecommendationInput.model_validate(
+            {"intake": _intake(), "enrichment": _enrichment(), "risk": _risk()}
+        )
 
 
 # ---------- CaseRecord ----------

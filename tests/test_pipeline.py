@@ -157,7 +157,7 @@ def test_run_case_records_tokens_in_out_total_per_entry(outcome: Outcome, tmp_pa
     assert tokens == [(100, 40, 140)] * 4
 
 
-@pytest.mark.parametrize("expected", STAGE_TRACE, ids=[stage["step"] for stage in STAGE_TRACE])
+@pytest.mark.parametrize("expected", STAGE_TRACE, ids=STAGES)
 def test_run_case_traces_each_stage_agent_reads_writes_prompt_version(
     outcome: Outcome, tmp_path: Path, expected: dict[str, Any]
 ) -> None:

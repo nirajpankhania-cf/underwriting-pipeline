@@ -9,7 +9,6 @@ from underwriting.tracing import StageTrace, TraceEntry, read_trace
 pytestmark = pytest.mark.usefixtures("fake_model_name")
 
 GOOD = '{"verdict": "approve", "score": 7}'
-PARSED = {"verdict": "approve", "score": 7}
 
 # The ok entry a single good reply (11 in, 5 out) writes, minus timestamp and duration_ms.
 OK_ENTRY = {
@@ -38,6 +37,9 @@ OK_ENTRY = {
 class Answer(BaseModel):
     verdict: str
     score: int
+
+
+ANSWER = Answer(verdict="approve", score=7)  # what GOOD parses to
 
 
 class CheckedAnswer(Answer):
@@ -109,7 +111,7 @@ def three_timeouts(
 def test_call_llm_good_reply_returns_parsed_output(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    assert _ask(FakeClient(GOOD), trace, backoff_waits.append) == Answer(**PARSED)
+    assert _ask(FakeClient(GOOD), trace, backoff_waits.append) == ANSWER
 
 
 def test_call_llm_good_reply_returns_token_counts(
@@ -229,7 +231,7 @@ def test_call_llm_timeout_then_good_reply_returns_parsed_output(
 ) -> None:
     client = FakeClient(timeout(), GOOD)
 
-    assert _ask(client, trace, backoff_waits.append) == Answer(**PARSED)
+    assert _ask(client, trace, backoff_waits.append) == ANSWER
 
 
 def test_call_llm_timeout_then_good_reply_calls_client_twice(
@@ -278,7 +280,7 @@ def test_call_llm_connection_error_then_good_reply_returns_parsed_output(
 ) -> None:
     client = FakeClient(connection_error(), GOOD)
 
-    assert _ask(client, trace, backoff_waits.append) == Answer(**PARSED)
+    assert _ask(client, trace, backoff_waits.append) == ANSWER
 
 
 def test_call_llm_connection_error_then_good_reply_traces_error_then_ok(
