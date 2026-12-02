@@ -4,6 +4,8 @@ import json
 from datetime import date
 
 import pytest
+from anthropic import AnthropicFoundry
+from dotenv import load_dotenv
 from fakes import FakeClient
 from test_enrichment import PRIYA
 
@@ -112,3 +114,15 @@ def test_trace_entry_is_ok_and_cites_the_records(fake_model_name: None, trace: S
     assert entry.error is None
     assert entry.source_ids == RECORD_IDS
     assert entry.prompt_version == PROMPT_VERSION
+
+
+@pytest.mark.live
+def test_live_model_scores_priya_shah(trace: StageTrace) -> None:
+    load_dotenv()
+    client = AnthropicFoundry(max_retries=0)
+
+    output = run_risk_scoring(INPUT, client, trace)
+
+    print(output)
+    assert 0 <= output.overall_score <= 100
+    assert len(output.factors) >= 1
