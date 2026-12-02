@@ -23,7 +23,8 @@ Rules:
 - Every score is an integer from 0 to 100, where 0 is the lowest risk and 100 the highest.
 - Score only from the data given. Never invent facts and never assume a missing value is favourable.
 - Treat a record whose as_of date is old with caution, and say so in that factor's note.
-- Mention every data gap in the rationale.
+- Give three to five factors. Each note is one short sentence. The rationale is at most three
+  sentences and mentions every data gap.
 - Reply with the JSON object only. No prose, no code fences.
 """
 
@@ -39,7 +40,7 @@ def run_risk_scoring(data: RiskScoringInput, client: LLMClient, trace: StageTrac
         system=SYSTEM_PROMPT,
         user=json.dumps(user),
         output_model=RiskOutput,
-        max_tokens=1024,
+        max_tokens=2048,
         trace=trace,
         prompt_version=PROMPT_VERSION,
         source_ids=[record.record_id for record in data.enrichment.records],
