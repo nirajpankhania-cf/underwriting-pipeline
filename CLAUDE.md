@@ -8,7 +8,7 @@ The working method and per-milestone prompts are in `docs/WORKFLOW.md`.
 
 ## Current milestone
 
-**Milestone 5: three live cases and the cost report.** (Update this line when a milestone is merged.)
+**Milestone 6: failure handling (retry, backoff, escalate to a human).** (Update this line when a milestone is merged.)
 
 Work on the current milestone only. Do not build ahead: the assignment is graded on a staged build,
 and the git history is the evidence. If a task needs something from a later milestone, stop and say so.
@@ -54,6 +54,7 @@ pytest -m live              # live tests against Foundry; local only, costs toke
 
 ```
 docs/DESIGN.md              state decision and budget (Milestone 1, written by Niraj)
+docs/COST_ANALYSIS.md       Part 4 analysis from the three sample traces (Milestone 5)
 src/underwriting/
   state.py  llm.py  tracing.py  logging_setup.py  pipeline.py
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
