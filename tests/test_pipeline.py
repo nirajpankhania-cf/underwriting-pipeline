@@ -1,4 +1,4 @@
-"""run_case hands intake's output to enrichment through the case record and traces every call."""
+"""run_case hands each stage's output to the next through the case record and traces every call."""
 
 import json
 from pathlib import Path
@@ -13,6 +13,8 @@ from test_enrichment import CANNED_REPLY as ENRICHMENT_REPLY
 from test_enrichment import PRIYA_RECORD_IDS
 from test_intake import APPLICATION, EXPECTED
 from test_intake import CANNED_REPLY as INTAKE_REPLY
+from test_risk_scoring import CANNED_REPLY as RISK_REPLY
+from test_risk_scoring import EXPECTED as EXPECTED_RISK
 
 from underwriting.llm import InvalidOutput
 from underwriting.pipeline import run_case
@@ -28,6 +30,8 @@ FIELDS = (
 
 EVENTS = [
     "case_started",
+    "stage_started",
+    "stage_completed",
     "stage_started",
     "stage_completed",
     "stage_started",
@@ -63,13 +67,15 @@ def run(tmp_path: Path, client: FakeClient) -> tuple[CaseRecord, list[EventDict]
     return record, events
 
 
-def test_two_stages_write_two_complete_trace_entries(tmp_path: Path) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, input_tokens=100, output_tokens=40)
+def test_three_stages_write_three_complete_trace_entries(tmp_path: Path) -> None:
+    client = FakeClient(
+        INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, input_tokens=100, output_tokens=40
+    )
 
     record, _ = run(tmp_path, client)
 
-    intake, enrichment = read_entries(tmp_path)
-    for entry in (intake, enrichment):
+    intake, enrichment, risk = read_entries(tmp_path)
+    for entry in (intake, enrichment, risk):
         assert tuple(entry) == FIELDS
         missing = [name for name, value in entry.items() if value is None]
         assert missing == ["cost_usd", "error"]
@@ -91,10 +97,15 @@ def test_two_stages_write_two_complete_trace_entries(tmp_path: Path) -> None:
     assert (enrichment["input_source"], enrichment["state_writes"]) == (["intake"], "enrichment")
     assert enrichment["prompt_version"] == "enrichment-v1"
     assert set(enrichment["source_ids"]) == set(PRIYA_RECORD_IDS.values())
+    assert (risk["step"], risk["agent"]) == ("risk_scoring", "risk_scoring_agent")
+    assert risk["input_source"] == ["intake", "enrichment"]
+    assert risk["state_writes"] == "risk_scoring"
+    assert risk["prompt_version"] == "risk-scoring-v1"
+    assert set(risk["source_ids"]) == set(PRIYA_RECORD_IDS.values())
 
 
 def test_enrichment_reads_intake_from_the_saved_case_record(tmp_path: Path) -> None:
-    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY)
+    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY)
 
     record, _ = run(tmp_path, client)
 
@@ -106,18 +117,34 @@ def test_enrichment_reads_intake_from_the_saved_case_record(tmp_path: Path) -> N
     assert saved.stage_status == {
         "intake": "ok",
         "enrichment": "ok",
-        "risk_scoring": "pending",
+        "risk_scoring": "ok",
         "recommendation": "pending",
     }
     assert saved.status == "in_progress"
     assert saved.decision is None
-    assert saved.risk is None and saved.recommendation is None
+    assert saved.risk == EXPECTED_RISK
+    assert saved.recommendation is None
     sent_to_enrichment = json.loads(client.calls[1]["messages"][0]["content"])
     assert sent_to_enrichment["intake"] == EXPECTED.model_dump(mode="json")
 
 
+def test_risk_scoring_reads_intake_and_enrichment_from_the_saved_case_record(
+    tmp_path: Path,
+) -> None:
+    client = FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY)
+
+    run(tmp_path, client)
+
+    saved = read_case(tmp_path)
+    assert saved.intake is not None and saved.enrichment is not None
+    sent_to_risk = json.loads(client.calls[2]["messages"][0]["content"])
+    assert set(sent_to_risk) == {"intake", "enrichment"}
+    assert sent_to_risk["intake"] == saved.intake.model_dump(mode="json")
+    assert sent_to_risk["enrichment"] == saved.enrichment.model_dump(mode="json")
+
+
 def test_log_events_run_in_order_and_carry_the_case_ids(tmp_path: Path) -> None:
-    record, events = run(tmp_path, FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY))
+    record, events = run(tmp_path, FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY))
 
     assert [event["event"] for event in events] == EVENTS
     for event in events:
@@ -130,9 +157,11 @@ def test_log_events_run_in_order_and_carry_the_case_ids(tmp_path: Path) -> None:
         "intake_agent",
         "enrichment_agent",
         "enrichment_agent",
+        "risk_scoring_agent",
+        "risk_scoring_agent",
     ]
     assert events[-1]["decision"] is None
-    assert events[-1]["total_tokens"] == 60
+    assert events[-1]["total_tokens"] == 90
 
 
 def test_invalid_intake_reply_fails_the_gate_and_stops_the_run(tmp_path: Path) -> None:
@@ -159,13 +188,19 @@ def test_invalid_intake_reply_fails_the_gate_and_stops_the_run(tmp_path: Path) -
     assert saved.enrichment is None
 
 
-def test_print_trace_shows_both_steps(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    run(tmp_path, FakeClient(INTAKE_REPLY, ENRICHMENT_REPLY, input_tokens=100, output_tokens=40))
+def test_print_trace_shows_all_three_steps(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    client = FakeClient(
+        INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, input_tokens=100, output_tokens=40
+    )
+    run(tmp_path, client)
 
     print_trace(tmp_path / "traces" / "case-001.jsonl")
 
     out = capsys.readouterr().out
     assert "intake / intake_agent (attempt 1)" in out
     assert "enrichment / enrichment_agent (attempt 1)" in out
-    assert out.count("status=ok") == 2
-    assert out.count("tokens in/out/total=100/40/140") == 2
+    assert "risk_scoring / risk_scoring_agent (attempt 1)" in out
+    assert out.count("status=ok") == 3
+    assert out.count("tokens in/out/total=100/40/140") == 3
