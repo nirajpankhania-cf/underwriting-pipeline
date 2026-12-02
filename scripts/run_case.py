@@ -68,7 +68,9 @@ def main() -> None:
     if args.inject:
         # messages is a cached_property on the SDK client, so setting it on this instance
         # replaces it for this run only. The client is still the real AnthropicFoundry.
-        client.messages = TimeoutInjector(client.messages, SYSTEM_PROMPTS[args.inject])
+        client.messages = TimeoutInjector(  # pyright: ignore[reportAttributeAccessIssue]
+            client.messages, SYSTEM_PROMPTS[args.inject]
+        )
 
     case = cases[args.case_id]
     record = run_case(

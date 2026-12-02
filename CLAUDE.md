@@ -17,7 +17,7 @@ and the git history is the evidence. If a task needs something from a later mile
 
 ```
 pip install -e ".[dev]"     # install
-ruff check . && ruff format --check . && mypy
+ruff check . && ruff format --check . && mypy && pyright
 pytest                      # unit + pipeline tests, fake LLM, no network (this is what CI runs)
 pytest -m live              # live tests against Foundry; local only, costs tokens
 ```

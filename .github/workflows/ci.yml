@@ -36,7 +36,7 @@ jobs:
         run: ruff format --check .
 
       - name: Type check
-        run: mypy
+        run: mypy && pyright
 
       # Fake LLM client only: no Foundry credentials are needed or stored here.
       - name: Tests

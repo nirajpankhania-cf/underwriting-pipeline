@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass
 from time import sleep
-from typing import Any, Generic, Protocol, TypeVar
+from typing import Any, Generic, Protocol, TypeAlias, TypeVar
 
 import structlog
 from anthropic import AnthropicFoundry, APIConnectionError, APITimeoutError
@@ -34,11 +34,16 @@ class _Messages(Protocol):
     ) -> Message: ...
 
 
-class LLMClient(Protocol):
-    """What call_llm needs from a client. AnthropicFoundry and the test fake both fit."""
+class _ClientWithMessages(Protocol):
+    """What call_llm needs from a client: a messages resource. The test fake fits."""
 
     @property
     def messages(self) -> _Messages: ...
+
+
+# AnthropicFoundry fits the protocol too, but its messages is a cached_property, which pyright
+# does not match against a protocol member. So the real client is named here instead.
+LLMClient: TypeAlias = AnthropicFoundry | _ClientWithMessages
 
 
 class InvalidOutput(Exception):
