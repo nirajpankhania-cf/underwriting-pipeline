@@ -1,0 +1,67 @@
+"""run_intake turns a raw application into an IntakeOutput through one model call."""
+
+import json
+from datetime import date
+
+import pytest
+from fakes import FakeClient
+
+from underwriting.agents.intake import run_intake
+from underwriting.llm import InvalidOutput
+from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
+
+APPLICATION = {
+    "applicant": {
+        "name": "Priya Shah",
+        "dob": "1988-03-14",
+        "years_licensed": 12,
+        "postcode": "SW1A 1AA",
+    },
+    "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "value_gbp": 14500},
+    "cover": "comprehensive",
+}
+
+CANNED_REPLY = """{
+  "applicant": {"full_name": "Priya Shah", "date_of_birth": "1988-03-14",
+                "licence_years": 12, "postcode": "SW1A 1AA"},
+  "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "estimated_value": 14500},
+  "policy": {"coverage": "comprehensive", "annual_mileage": null},
+  "missing_fields": ["policy.annual_mileage"]
+}"""
+
+EXPECTED = IntakeOutput(
+    applicant=Applicant(
+        full_name="Priya Shah",
+        date_of_birth=date(1988, 3, 14),
+        licence_years=12,
+        postcode="SW1A 1AA",
+    ),
+    vehicle=Vehicle(make="Toyota", model="Corolla", year=2020, estimated_value=14500.0),
+    policy=PolicyRequest(coverage="comprehensive", annual_mileage=None),
+    missing_fields=["policy.annual_mileage"],
+)
+
+
+@pytest.fixture
+def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
+
+
+def test_normalises_application_from_one_call(fake_model_name: None) -> None:
+    client = FakeClient(CANNED_REPLY)
+
+    output = run_intake(IntakeInput(raw_application=APPLICATION), client)
+
+    assert output == EXPECTED
+    assert len(client.calls) == 1
+    assert client.calls[0]["messages"] == [{"role": "user", "content": json.dumps(APPLICATION)}]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["not json", CANNED_REPLY.replace("policy.annual_mileage", "policy.mileage")],
+    ids=["not-json", "unknown-missing-field"],
+)
+def test_rejects_reply_that_is_not_valid_intake(fake_model_name: None, reply: str) -> None:
+    with pytest.raises(InvalidOutput):
+        run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply))
