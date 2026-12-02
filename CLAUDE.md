@@ -61,8 +61,9 @@ src/underwriting/
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
   agents/{intake,enrichment,risk_scoring,recommendation}.py
   fixtures/                 enrichment.json, applications.json (3 mock cases, expected decisions)
-tests/                      fakes.py, one test file per agent, test_pipeline.py, test_failure.py
-scripts/                    hello_foundry.py, run_case.py, cost_report.py
+tests/                      conftest.py (shared data, fakes, fixtures), one test file per agent,
+                            test_pipeline.py, test_failure.py
+scripts/                    hello_foundry.py, run_case.py, cost_report.py, check_tests.py
 docs/sample_traces/         the 3 committed traces
 ```
 
