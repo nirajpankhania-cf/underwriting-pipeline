@@ -1,13 +1,41 @@
 """Enrichment agent: code looks up mock provider data, one model call summarises it."""
 
+import json
 from collections.abc import Callable
 from datetime import date
 from importlib.resources import files
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from underwriting.state import Applicant, EnrichmentRecord, IntakeOutput
+from underwriting.llm import InvalidOutput, LLMClient, call_llm
+from underwriting.state import (
+    Applicant,
+    EnrichmentInput,
+    EnrichmentOutput,
+    EnrichmentRecord,
+    Finding,
+    IntakeOutput,
+)
+
+PROMPT_VERSION = "enrichment-v1"
+
+SYSTEM_PROMPT = """You are the enrichment step of a personal auto insurance underwriting pipeline.
+The user sends JSON with "intake" (the normalised application and its missing_fields), "records"
+(data already fetched from mock providers, each with a record_id) and "providers_without_data".
+Reply with this exact JSON shape:
+
+{
+  "findings": [{"text": "one sentence an underwriter needs", "source_ids": ["record_id"]}],
+  "data_gaps": ["string"]
+}
+
+Rules:
+- Every finding cites one or more record_id values from records. Never invent data or ids.
+- Report only what bears on underwriting risk, good or bad.
+- Add one data gap per provider in providers_without_data and per name in intake.missing_fields.
+- Reply with the JSON object only. No prose, no code fences.
+"""
 
 
 class _FixtureEntry(BaseModel):
@@ -55,3 +83,34 @@ def lookup_records(intake: IntakeOutput) -> list[EnrichmentRecord]:
                 )
             )
     return records
+
+
+class _EnrichmentReply(BaseModel):
+    """What the model returns. Records never pass through the model, so they are not here."""
+
+    findings: list[Finding]
+    data_gaps: list[str]
+
+
+def run_enrichment(data: EnrichmentInput, client: LLMClient) -> EnrichmentOutput:
+    """Look up records, then one model call for findings and gaps. Raises InvalidOutput."""
+    records = lookup_records(data.intake)
+    found = {record.source for record in records}
+    user = {
+        "intake": data.intake.model_dump(mode="json"),
+        "records": [record.model_dump(mode="json") for record in records],
+        "providers_without_data": [name for name in _PROVIDER_KEYS if name not in found],
+    }
+    result = call_llm(
+        client,
+        system=SYSTEM_PROMPT,
+        user=json.dumps(user),
+        output_model=_EnrichmentReply,
+        max_tokens=1024,
+    )
+    try:
+        return EnrichmentOutput(
+            records=records, findings=result.output.findings, data_gaps=result.output.data_gaps
+        )
+    except ValidationError as exc:
+        raise InvalidOutput(str(exc)) from exc
