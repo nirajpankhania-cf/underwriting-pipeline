@@ -4,6 +4,7 @@ import json
 
 from underwriting.llm import LLMClient, call_llm
 from underwriting.state import INTAKE_FIELDS, IntakeInput, IntakeOutput
+from underwriting.tracing import StageTrace
 
 PROMPT_VERSION = "intake-v1"
 
@@ -31,7 +32,7 @@ Rules:
 """
 
 
-def run_intake(data: IntakeInput, client: LLMClient) -> IntakeOutput:
+def run_intake(data: IntakeInput, client: LLMClient, trace: StageTrace) -> IntakeOutput:
     """Normalise one raw application. Raises InvalidOutput if the reply does not fit."""
     result = call_llm(
         client,
@@ -39,5 +40,7 @@ def run_intake(data: IntakeInput, client: LLMClient) -> IntakeOutput:
         user=json.dumps(data.raw_application),
         output_model=IntakeOutput,
         max_tokens=1024,
+        trace=trace,
+        prompt_version=PROMPT_VERSION,
     )
     return result.output

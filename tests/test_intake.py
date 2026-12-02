@@ -11,6 +11,7 @@ from fakes import FakeClient
 from underwriting.agents.intake import run_intake
 from underwriting.llm import InvalidOutput
 from underwriting.state import Applicant, IntakeInput, IntakeOutput, PolicyRequest, Vehicle
+from underwriting.tracing import StageTrace
 
 APPLICATION = {
     "applicant": {
@@ -49,10 +50,10 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
 
 
-def test_normalises_application_from_one_call(fake_model_name: None) -> None:
+def test_normalises_application_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
     client = FakeClient(CANNED_REPLY)
 
-    output = run_intake(IntakeInput(raw_application=APPLICATION), client)
+    output = run_intake(IntakeInput(raw_application=APPLICATION), client, trace)
 
     assert output == EXPECTED
     assert len(client.calls) == 1
@@ -64,17 +65,19 @@ def test_normalises_application_from_one_call(fake_model_name: None) -> None:
     ["not json", CANNED_REPLY.replace("policy.annual_mileage", "policy.mileage")],
     ids=["not-json", "unknown-missing-field"],
 )
-def test_rejects_reply_that_is_not_valid_intake(fake_model_name: None, reply: str) -> None:
+def test_rejects_reply_that_is_not_valid_intake(
+    fake_model_name: None, trace: StageTrace, reply: str
+) -> None:
     with pytest.raises(InvalidOutput):
-        run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply))
+        run_intake(IntakeInput(raw_application=APPLICATION), FakeClient(reply), trace)
 
 
 @pytest.mark.live
-def test_live_model_normalises_the_application() -> None:
+def test_live_model_normalises_the_application(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)
 
-    output = run_intake(IntakeInput(raw_application=APPLICATION), client)
+    output = run_intake(IntakeInput(raw_application=APPLICATION), client, trace)
 
     print(output)
     assert output.applicant.full_name == "Priya Shah"

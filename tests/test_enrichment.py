@@ -18,6 +18,7 @@ from underwriting.state import (
     PolicyRequest,
     Vehicle,
 )
+from underwriting.tracing import StageTrace
 
 PRIYA = IntakeOutput(
     applicant=Applicant(
@@ -91,10 +92,10 @@ def test_lookup_omits_providers_with_no_data() -> None:
     assert {r.source for r in lookup_records(blank_postcode)} == {"claims_history", "credit_band"}
 
 
-def test_summarises_looked_up_records_in_one_call(fake_model_name: None) -> None:
+def test_summarises_looked_up_records_in_one_call(fake_model_name: None, trace: StageTrace) -> None:
     client = FakeClient(CANNED_REPLY)
 
-    output = run_enrichment(EnrichmentInput(intake=PRIYA), client)
+    output = run_enrichment(EnrichmentInput(intake=PRIYA), client, trace)
 
     assert {r.source: r.record_id for r in output.records} == PRIYA_RECORD_IDS
     assert output.findings == [
@@ -108,11 +109,13 @@ def test_summarises_looked_up_records_in_one_call(fake_model_name: None) -> None
         assert record_id in json.dumps(sent["records"])
 
 
-def test_unknown_applicant_gets_no_records_and_model_is_told(fake_model_name: None) -> None:
+def test_unknown_applicant_gets_no_records_and_model_is_told(
+    fake_model_name: None, trace: StageTrace
+) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
     nobody = with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 
-    output = run_enrichment(EnrichmentInput(intake=nobody), client)
+    output = run_enrichment(EnrichmentInput(intake=nobody), client, trace)
 
     assert output.records == []
     assert output.findings == []
@@ -126,17 +129,19 @@ def test_unknown_applicant_gets_no_records_and_model_is_told(fake_model_name: No
     ["not json", CANNED_REPLY.replace("claims-001", "claims-999")],
     ids=["not-json", "cites-record-not-looked-up"],
 )
-def test_rejects_reply_that_is_not_valid_enrichment(fake_model_name: None, reply: str) -> None:
+def test_rejects_reply_that_is_not_valid_enrichment(
+    fake_model_name: None, trace: StageTrace, reply: str
+) -> None:
     with pytest.raises(InvalidOutput):
-        run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply))
+        run_enrichment(EnrichmentInput(intake=PRIYA), FakeClient(reply), trace)
 
 
 @pytest.mark.live
-def test_live_model_summarises_priya_shah_records() -> None:
+def test_live_model_summarises_priya_shah_records(trace: StageTrace) -> None:
     load_dotenv()
     client = AnthropicFoundry(max_retries=0)
 
-    output = run_enrichment(EnrichmentInput(intake=PRIYA), client)
+    output = run_enrichment(EnrichmentInput(intake=PRIYA), client, trace)
 
     print(output)
     assert len(output.findings) >= 1

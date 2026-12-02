@@ -17,6 +17,7 @@ from underwriting.state import (
     Finding,
     IntakeOutput,
 )
+from underwriting.tracing import StageTrace
 
 PROMPT_VERSION = "enrichment-v1"
 
@@ -93,7 +94,7 @@ class _EnrichmentReply(BaseModel):
     data_gaps: list[str]
 
 
-def run_enrichment(data: EnrichmentInput, client: LLMClient) -> EnrichmentOutput:
+def run_enrichment(data: EnrichmentInput, client: LLMClient, trace: StageTrace) -> EnrichmentOutput:
     """Look up records, then one model call for findings and gaps. Raises InvalidOutput."""
     records = lookup_records(data.intake)
     found = {record.source for record in records}
@@ -108,6 +109,9 @@ def run_enrichment(data: EnrichmentInput, client: LLMClient) -> EnrichmentOutput
         user=json.dumps(user),
         output_model=_EnrichmentReply,
         max_tokens=1024,
+        trace=trace,
+        prompt_version=PROMPT_VERSION,
+        source_ids=[record.record_id for record in records],
     )
     try:
         return EnrichmentOutput(

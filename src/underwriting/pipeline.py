@@ -1,0 +1,120 @@
+"""Orchestrator: runs the agents in a fixed order through the case record.
+
+Only this module reads or writes the record. Each stage gets a typed input holding
+just the sections it may read, and its output is written to its own section once.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from time import perf_counter
+from typing import Any, TypeVar
+from uuid import uuid4
+
+import structlog
+from structlog.contextvars import bound_contextvars
+
+from underwriting.agents.enrichment import run_enrichment
+from underwriting.agents.intake import run_intake
+from underwriting.llm import InvalidOutput, LLMClient, detect_env
+from underwriting.state import CaseRecord, EnrichmentInput, IntakeInput, Stage
+from underwriting.tracing import Env, StageTrace
+
+log = structlog.get_logger()
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class Run:
+    """One case run: the client it calls, where it writes, and the stage traces so far."""
+
+    client: LLMClient
+    cases_dir: Path
+    traces_dir: Path
+    env: Env
+    traces: list[StageTrace] = field(default_factory=list)
+
+
+def run_case(
+    case_id: str,
+    raw_application: dict[str, Any],
+    client: LLMClient,
+    *,
+    cases_dir: Path,
+    traces_dir: Path,
+) -> CaseRecord:
+    """Run intake then enrichment for one application and return the saved record."""
+    run = Run(client, cases_dir, traces_dir, detect_env(client))
+    record = CaseRecord(
+        case_id=case_id,
+        trace_id=uuid4().hex,
+        created_at=datetime.now(UTC),
+        raw_application=raw_application,
+    )
+    started = perf_counter()
+    with bound_contextvars(case_id=case_id, trace_id=record.trace_id):
+        log.info("case_started")
+        _save(record, run.cases_dir)
+
+        with _stage(run, record, "intake", reads=["raw_application"]) as trace:
+            data = IntakeInput(raw_application=record.raw_application)
+            record.intake = run_intake(data, run.client, trace)
+
+        with _stage(run, record, "enrichment", reads=["intake"]) as trace:
+            enrichment_data = EnrichmentInput(intake=_written(record.intake))
+            record.enrichment = run_enrichment(enrichment_data, run.client, trace)
+
+        log.info(
+            "case_completed",
+            decision=record.decision,
+            total_duration_ms=_elapsed_ms(started),
+            total_tokens=sum(trace.tokens_used() for trace in run.traces),
+            total_cost_usd=None,
+        )
+    return record
+
+
+@contextmanager
+def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> Iterator[StageTrace]:
+    """Log, trace, time and save one stage. The body writes the stage's section."""
+    trace = StageTrace(
+        path=run.traces_dir / f"{record.case_id}.jsonl",
+        case_id=record.case_id,
+        trace_id=record.trace_id,
+        step=stage,
+        agent=f"{stage}_agent",
+        input_source=reads,
+        state_writes=stage,
+        env=run.env,
+    )
+    run.traces.append(trace)
+    started = perf_counter()
+    with bound_contextvars(agent=trace.agent):
+        log.info("stage_started", reads=reads)
+        try:
+            yield trace
+        except InvalidOutput as exc:
+            log.warning("gate_failed", error=str(exc).splitlines()[0])
+            raise
+        record.stage_status[stage] = "ok"
+        _save(record, run.cases_dir)
+        log.info("stage_completed", duration_ms=_elapsed_ms(started), tokens=trace.tokens_used())
+
+
+def _written(section: T | None) -> T:
+    """A stage may only read a section an earlier stage has written."""
+    if section is None:
+        raise RuntimeError("upstream section has not been written")
+    return section
+
+
+def _save(record: CaseRecord, cases_dir: Path) -> None:
+    cases_dir.mkdir(parents=True, exist_ok=True)
+    (cases_dir / f"{record.case_id}.json").write_text(record.model_dump_json(indent=2))
+
+
+def _elapsed_ms(since: float) -> int:
+    return int((perf_counter() - since) * 1000)
