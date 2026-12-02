@@ -1,13 +1,10 @@
-"""risk_scoring_agent scores a hand-written intake and enrichment pair through one model call."""
-
 import json
 from datetime import date
+from typing import Any
 
 import pytest
 from anthropic import AnthropicFoundry
-from dotenv import load_dotenv
-from fakes import FakeClient
-from test_enrichment import PRIYA
+from conftest import EXPECTED_RISK, PRIYA, RISK_REPLY, FakeClient, make_trace
 
 from underwriting.agents.risk_scoring import PROMPT_VERSION, risk_scoring_agent
 from underwriting.llm import AgentFailure
@@ -15,7 +12,6 @@ from underwriting.state import (
     EnrichmentOutput,
     EnrichmentRecord,
     Finding,
-    RiskFactor,
     RiskOutput,
     RiskScoringInput,
 )
@@ -24,7 +20,7 @@ from underwriting.tracing import StageTrace, read_trace
 RECORD_IDS = ["claims-001", "credit-001", "loc-SW1A"]
 
 
-def record(source: str, record_id: str, data: dict[str, object]) -> EnrichmentRecord:
+def _record(source: str, record_id: str, data: dict[str, object]) -> EnrichmentRecord:
     return EnrichmentRecord(
         source=source,
         record_id=record_id,
@@ -36,13 +32,13 @@ def record(source: str, record_id: str, data: dict[str, object]) -> EnrichmentRe
 
 ENRICHMENT = EnrichmentOutput(
     records=[
-        record(
+        _record(
             "claims_history",
             "claims-001",
             {"claims_last_5_years": 0, "at_fault_claims": 0, "last_claim_date": None},
         ),
-        record("credit_band", "credit-001", {"band": "B"}),
-        record("location_hazard", "loc-SW1A", {"theft_rate": "medium", "flood_risk": "low"}),
+        _record("credit_band", "credit-001", {"band": "B"}),
+        _record("location_hazard", "loc-SW1A", {"theft_rate": "medium", "flood_risk": "low"}),
     ],
     findings=[
         Finding(text="No claims in the last five years.", source_ids=["claims-001"]),
@@ -53,78 +49,118 @@ ENRICHMENT = EnrichmentOutput(
 
 INPUT = RiskScoringInput(intake=PRIYA, enrichment=ENRICHMENT)
 
-CANNED_REPLY = """{
-  "factors": [
-    {"name": "claims_history", "score": 10, "note": "No claims in five years."},
-    {"name": "credit_band", "score": 30, "note": "Band B is a good credit band."},
-    {"name": "location_hazard", "score": 45, "note": "Medium theft rate, low flood risk."}
-  ],
-  "overall_score": 25,
-  "rationale": "Clean record and good credit; annual mileage is missing."
-}"""
 
-EXPECTED = RiskOutput(
-    factors=[
-        RiskFactor(name="claims_history", score=10, note="No claims in five years."),
-        RiskFactor(name="credit_band", score=30, note="Band B is a good credit band."),
-        RiskFactor(name="location_hazard", score=45, note="Medium theft rate, low flood risk."),
-    ],
-    overall_score=25,
-    rationale="Clean record and good credit; annual mileage is missing.",
-)
-
-
-@pytest.fixture
-def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
-
-
-def test_scores_input_from_one_call(fake_model_name: None, trace: StageTrace) -> None:
-    client = FakeClient(CANNED_REPLY)
-
-    output = risk_scoring_agent(INPUT, client, trace)
-
-    assert output == EXPECTED
-    assert len(client.calls) == 1
+def _sent(client: FakeClient) -> dict[str, Any]:
+    # The JSON the agent sent as the user message of its only call.
     (message,) = client.calls[0]["messages"]
-    sent = json.loads(message["content"])
-    assert set(sent) == {"intake", "enrichment"}
-    assert sent["intake"]["applicant"]["full_name"] == "Priya Shah"
-    for record_id in RECORD_IDS:
-        assert record_id in json.dumps(sent["enrichment"])
+    return json.loads(message["content"])
+
+
+# ---------- risk_scoring_agent ----------
+
+
+def test_risk_scoring_agent_valid_reply_returns_parsed_risk_output(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    assert risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace) == EXPECTED_RISK
+
+
+def test_risk_scoring_agent_valid_reply_makes_one_call(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert len(client.calls) == 1
+
+
+def test_risk_scoring_agent_sends_intake_plus_enrichment_sections(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert set(_sent(client)) == {"intake", "enrichment"}
+
+
+def test_risk_scoring_agent_sends_applicant_name_in_intake(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert _sent(client)["intake"]["applicant"]["full_name"] == "Priya Shah"
+
+
+def test_risk_scoring_agent_sends_every_record_id_in_enrichment(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert [r["record_id"] for r in _sent(client)["enrichment"]["records"]] == RECORD_IDS
 
 
 @pytest.mark.parametrize(
     "reply",
-    ["not json", CANNED_REPLY.replace('"overall_score": 25', '"overall_score": 101')],
+    ["not json", RISK_REPLY.replace('"overall_score": 25', '"overall_score": 101')],
     ids=["not-json", "overall-score-out-of-range"],
 )
-def test_rejects_reply_that_is_not_valid_risk_output(
+def test_risk_scoring_agent_three_invalid_replies_raises_agent_failure(
     fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
+
     with pytest.raises(AgentFailure):
         risk_scoring_agent(INPUT, client, trace, sleep=backoff_waits.append)
 
 
-def test_trace_entry_is_ok_and_cites_the_records(fake_model_name: None, trace: StageTrace) -> None:
-    risk_scoring_agent(INPUT, FakeClient(CANNED_REPLY), trace)
+def test_risk_scoring_agent_valid_reply_writes_ok_trace_entry(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
-    assert entry.status == "ok"
-    assert entry.error is None
-    assert entry.source_ids == RECORD_IDS
-    assert entry.prompt_version == PROMPT_VERSION
+
+    assert (entry.status, entry.error) == ("ok", None)
+
+
+def test_risk_scoring_agent_trace_entry_cites_records_under_prompt_version(
+    fake_model_name: None, trace: StageTrace
+) -> None:
+    risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace)
+
+    (entry,) = read_trace(trace.path)
+
+    assert (entry.source_ids, entry.prompt_version) == (RECORD_IDS, PROMPT_VERSION)
+
+
+# ---------- real model (slow) ----------
+
+
+@pytest.fixture(scope="module")
+def real_risk_output(tmp_path_factory: pytest.TempPathFactory) -> RiskOutput:
+    # One paid call per module; every real test below reads this cached output.
+    client = AnthropicFoundry(max_retries=0)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
+    return risk_scoring_agent(INPUT, client, trace)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_live_model_scores_priya_shah(trace: StageTrace) -> None:
-    load_dotenv()
-    client = AnthropicFoundry(max_retries=0)
+def test_real_risk_scoring_agent_scores_priya_within_0_to_100(
+    real_risk_output: RiskOutput,
+) -> None:
+    assert 0 <= real_risk_output.overall_score <= 100
 
-    output = risk_scoring_agent(INPUT, client, trace)
 
-    print(output)
-    assert 0 <= output.overall_score <= 100
-    assert len(output.factors) >= 1
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_risk_scoring_agent_scores_priya_with_at_least_one_factor(
+    real_risk_output: RiskOutput,
+) -> None:
+    assert len(real_risk_output.factors) >= 1
