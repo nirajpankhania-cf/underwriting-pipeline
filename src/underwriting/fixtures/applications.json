@@ -19,7 +19,7 @@
       "applicant": {
         "name": "Marcus Bell",
         "dob": "2004-07-02",
-        "years_licensed": 1,
+        "years_licensed": 5,
         "postcode": "M14 5AB"
       },
       "vehicle": {"make": "BMW", "model": "M3", "year": 2022, "value_gbp": 55000},
