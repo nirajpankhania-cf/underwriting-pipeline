@@ -1,0 +1,22 @@
+"""Fixtures shared by the agent and llm tests."""
+
+from pathlib import Path
+
+import pytest
+
+from underwriting.tracing import StageTrace
+
+
+@pytest.fixture
+def trace(tmp_path: Path) -> StageTrace:
+    """A stage trace that writes to a throwaway file."""
+    return StageTrace(
+        path=tmp_path / "trace.jsonl",
+        case_id="case-test",
+        trace_id="trace-test",
+        step="test",
+        agent="test_agent",
+        input_source=["raw_application"],
+        state_writes="test",
+        env="local-fake",
+    )
