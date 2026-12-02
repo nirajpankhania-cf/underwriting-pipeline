@@ -54,6 +54,7 @@ pytest -m live              # live tests against Foundry; local only, costs toke
 
 ```
 docs/DESIGN.md              state decision and budget (Milestone 1, written by Niraj)
+docs/COST_ANALYSIS.md       Part 4 analysis from the three sample traces (Milestone 5)
 src/underwriting/
   state.py  llm.py  tracing.py  logging_setup.py  pipeline.py
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
