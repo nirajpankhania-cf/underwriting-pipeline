@@ -98,8 +98,17 @@ Paste after `/pstack:poteto-mode`. Each assumes the agent has read `CLAUDE.md`.
 
 Run it yourself. If it prints a reply and three numbers, Foundry works for your own code.
 
-**M1, state design** (you write the decision; the agent helps and builds the models)
-> Milestone 1. I am writing `docs/DESIGN.md` myself. Read section 3 and the budget table in section 4 of `docs/PLAN.md`, then ask me questions that test whether my state design has gaps. After I confirm the design, create `src/underwriting/state.py` with the case record and the per-agent input and output models, plus tests that the models validate and reject bad data. No agents, no orchestration.
+**M1, state design** (the agent drafts the decision and builds the models; you review both)
+
+Two branches, one prompt each. Merge `m1-design-doc` (only `docs/DESIGN.md`) first, then do the models on `m1-state-models` in a new thread, so the history shows design before implementation.
+
+On `m1-design-doc`:
+> Milestone 1, design doc only. Write `docs/DESIGN.md` for me to review. Base it on section 3 and the budget table in section 4 of `docs/PLAN.md`. Cover: the state decision (shared case record that only the orchestrator reads and writes), why not pure message passing, the reads/writes table per agent, what happens to the record on failure, and the per-agent token and latency budget with the "actual" columns left blank. Leave the cost budget as "from prices"; do not guess Fable 5-1 prices. Keep it to about one page, in plain first-person prose, since it gets screenshotted for the PDF. Before writing, ask me any questions where the plan leaves a real gap. No code, no other files.
+
+Read the document before merging. It is the graded design decision and you have to be able to explain it.
+
+On `m1-state-models`:
+> Milestone 1, state models. Read `docs/DESIGN.md`. Create `src/underwriting/state.py` with the case record and the per-agent input and output models, plus tests that the models validate and reject bad data. No agents, no orchestration. Update the "Current milestone" line in `CLAUDE.md` to Milestone 2.
 
 Two branches: merge `m1-design-doc` (only `docs/DESIGN.md`) first, then do the models on `m1-state-models`, so the history shows design before implementation.
 
