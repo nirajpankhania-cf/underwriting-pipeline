@@ -1,0 +1,38 @@
+{
+  "low-risk": {
+    "expected_decision": "approve",
+    "application": {
+      "applicant": {
+        "name": "Priya Shah",
+        "dob": "1988-03-14",
+        "years_licensed": 12,
+        "postcode": "SW1A 1AA"
+      },
+      "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "value_gbp": 14500},
+      "cover": "comprehensive",
+      "annual_mileage": 8000
+    }
+  },
+  "high-risk": {
+    "expected_decision": "deny",
+    "application": {
+      "applicant": {
+        "name": "Marcus Bell",
+        "dob": "2004-07-02",
+        "years_licensed": 5,
+        "postcode": "M14 5AB"
+      },
+      "vehicle": {"make": "BMW", "model": "M3", "year": 2022, "value_gbp": 55000},
+      "cover": "comprehensive",
+      "annual_mileage": 25000
+    }
+  },
+  "borderline": {
+    "expected_decision": "refer",
+    "application": {
+      "applicant": {"name": "Elena Kowalski", "dob": "1995-11-23", "postcode": "EX2 4QL"},
+      "vehicle": {"make": "Ford", "model": "Fiesta", "year": 2015, "value_gbp": 4500},
+      "cover": "third party only"
+    }
+  }
+}

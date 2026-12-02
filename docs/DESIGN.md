@@ -40,12 +40,26 @@ Missing required fields are not a failure. Intake records them in `missing_field
 
 Cost per case is input tokens times the input price plus output tokens times the output price, summed over every call including failed and retried attempts, because those are billed too. Each per-agent budget is for one successful attempt. Retries count against the per-case total only. The Fable 5-1 prices are not guessed here. They go in a config file with the date I looked them up, and the cost column follows from them. The "actual" columns are filled at Milestone 5 from the traces by `scripts/cost_report.py`.
 
-| Agent | Token budget (in / out) | Latency budget | Cost budget | Actual tokens | Actual latency | Actual cost |
+| Agent | Token budget (in / out) | Latency budget | Cost budget | Actual tokens (in / out) | Actual latency | Actual cost |
 |---|---|---|---|---|---|---|
-| intake | 700 / 400 | 5 s | from prices | | | |
-| enrichment | 900 / 500 | 5 s | from prices | | | |
-| risk scoring | 1,200 / 1,000 | 5 s | from prices | | | |
-| recommendation | 1,200 / 500 | 5 s | from prices | | | |
-| **Per case** | **4,000 / 2,400** | **20 s** | from prices | | | |
+| intake | 700 / 400 | 5 s | $0.0216 | 531 / 212 | 2.3 s | $0.0127 |
+| enrichment | 900 / 500 | 5 s | $0.0272 | 652 / 400 | 4.4 s | $0.0212 |
+| risk scoring | 1,200 / 1,000 | 5 s | $0.0496 | 948 / 792 | 7.8 s | $0.0393 |
+| recommendation | 1,200 / 500 | 5 s | $0.0296 | 1,144 / 231 | 2.5 s | $0.0184 |
+| **Per case** | **4,000 / 2,400** | **20 s** | **$0.1280** | 3,275 / 1,635 | 17.0 s | $0.0916 |
+
+**Prices, 2 December 2026 (Milestone 5).** The deployment is `claude-fable-5-2`. Claude in Microsoft Foundry is billed through the Azure Marketplace at Anthropic's standard rates, which for Fable 5.2 are $8 per million input tokens and $40 per million output tokens (https://platform.claude.com/docs/en/about-claude/pricing, read on 2 December 2026; a US Data Zone deployment would add 1.1x, a Global Standard one does not). The prices live in `src/underwriting/costs.py` with that date, and every trace entry now carries its `cost_usd`. The cost budget column is the token budget at those prices. The actual columns are the mean of the successful attempt across the three sample traces in `docs/sample_traces/`, printed by `scripts/cost_report.py`; the per-case row is the mean of the three case totals. The report marks a value over budget with `!`.
 
 **Revision, 2 December 2026 (Milestone 2, risk scoring).** The risk scoring output budget was 600 tokens. The first live run of the agent was cut off at a 1,024-token cap, and the second, with a prompt that limits the reply to three to five factors with one-sentence notes, was billed 658 output tokens for about 1,175 characters of JSON. On this Foundry deployment, billed output tokens run at roughly twice what the visible text suggests. Rather than squeeze the notes and rationale that make the score reviewable, the output budget is raised to 1,000 and the per-case output total to 2,400. The code cap for the agent is 2,048 tokens; it only stops a runaway reply, and the budget is what the cost report measures against.
+
+## The three cases
+
+Written before the first live run, so the result is a check and not a rationalisation.
+
+| Case | Applicant | What the fixtures hold | Expected |
+|---|---|---|---|
+| `low-risk` | Priya Shah, 12 licence years, SW1A, 2020 Corolla, comprehensive, complete application | no claims, credit band B, medium theft and low flood area | approve |
+| `high-risk` | Marcus Bell, 22 years old, 5 licence years, M14, 2022 BMW M3 at £55,000, 25,000 miles a year | three claims in five years with two at fault, credit band E, high theft area | deny |
+| `borderline` | Elena Kowalski, EX2, 2015 Fiesta, third party, licence years and mileage not given | no claims record at all, credit unrated (thin file), high flood area | refer |
+
+The first live run of `high-risk` was referred, not denied: the model noticed that three claims in five years did not fit the one licence year the fixture originally gave, and asked for the record to be verified. The fixture was corrected to five licence years and the expected decision kept; the trace committed is from the second run.
