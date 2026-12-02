@@ -31,7 +31,7 @@ Rules:
 """
 
 
-def run_recommendation(
+def recommendation_agent(
     data: RecommendationInput, client: LLMClient, trace: StageTrace
 ) -> RecommendationOutput:
     """Decide one application from its intake, findings and risk. Raises AgentFailure."""

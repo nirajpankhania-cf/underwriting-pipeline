@@ -32,7 +32,7 @@ Rules:
 """
 
 
-def run_intake(data: IntakeInput, client: LLMClient, trace: StageTrace) -> IntakeOutput:
+def intake_agent(data: IntakeInput, client: LLMClient, trace: StageTrace) -> IntakeOutput:
     """Normalise one raw application. Raises AgentFailure if no reply fits."""
     result = call_llm(
         client,

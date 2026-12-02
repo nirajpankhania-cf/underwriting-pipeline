@@ -104,7 +104,9 @@ class _EnrichmentReply(BaseModel):
         return self
 
 
-def run_enrichment(data: EnrichmentInput, client: LLMClient, trace: StageTrace) -> EnrichmentOutput:
+def enrichment_agent(
+    data: EnrichmentInput, client: LLMClient, trace: StageTrace
+) -> EnrichmentOutput:
     """Look up records, then one model call for findings and gaps. Raises AgentFailure."""
     records = lookup_records(data.intake)
     record_ids = [record.record_id for record in records]
