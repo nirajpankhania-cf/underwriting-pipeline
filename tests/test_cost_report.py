@@ -17,6 +17,7 @@ from underwriting.state import STAGES, Stage
 from underwriting.tracing import StageTrace, Status, TraceEntry, read_trace
 
 MODEL = "claude-fable-5-2"
+FALLBACK = "nvidia/nemotron-3-ultra-550b-a55b:free"
 
 TOKENS: dict[Stage, tuple[int, int]] = {
     "intake": (600, 300),
@@ -36,6 +37,7 @@ def _entry(
     tokens: tuple[int, int] = (100, 100),
     status: Status = "ok",
     trace_id: str = "run-2",
+    model: str = MODEL,
 ) -> TraceEntry:
     # One live attempt as the trace records it, built directly so every number is chosen.
     input_tokens, output_tokens = tokens
@@ -53,11 +55,11 @@ def _entry(
         tokens_used=input_tokens + output_tokens,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
-        cost_usd=cost_usd(MODEL, input_tokens, output_tokens),
+        cost_usd=cost_usd(model, input_tokens, output_tokens),
         attempt=1,
         status=status,
         error=None,
-        model=MODEL,
+        model=model,
         prompt_version="v1",
         source_ids=[],
         env="local-live",
@@ -68,6 +70,13 @@ def _write(path: Path, entries: list[TraceEntry]) -> Path:
     path.write_text("".join(e.model_dump_json() + "\n" for e in entries), encoding="utf-8")
     return path
 
+
+# The primary times out three times on intake and the fallback answers; the rest is primary.
+FALLBACK_RUN = [
+    *[_entry("intake", tokens=(0, 0), status="timeout") for _ in range(3)],
+    _entry("intake", model=FALLBACK),
+    *[_entry(stage) for stage in STAGES[1:]],
+]
 
 # The same case run twice into one trace file: a big first run, then 100/100 per stage.
 TWO_RUNS = [_entry(stage, tokens=(500, 500), trace_id="run-1") for stage in STAGES] + [
@@ -128,7 +137,11 @@ def unpriced_lines(tmp_path: Path) -> list[str]:
 
 
 def test_summarise_takes_case_id_model_env_from_the_entries(summary: CaseSummary) -> None:
-    assert (summary.case_id, summary.model, summary.env) == ("case-a", MODEL, "local-fake")
+    assert (summary.case_id, summary.models, summary.env) == ("case-a", (MODEL,), "local-fake")
+
+
+def test_summarise_case_answered_by_fallback_lists_primary_first() -> None:
+    assert summarise(FALLBACK_RUN).models == (MODEL, FALLBACK)
 
 
 def test_summarise_orders_stages_as_the_pipeline_runs_them(summary: CaseSummary) -> None:
@@ -267,3 +280,18 @@ def test_print_report_file_with_two_runs_says_the_earlier_run_is_not_counted(
     lines = _report_lines(load_summaries([_write(tmp_path / "c.jsonl", TWO_RUNS)]))
 
     assert "not counted: 1 earlier run in the same trace file" in lines
+
+
+def test_print_report_case_answered_by_fallback_names_both_models_in_its_header() -> None:
+    lines = _report_lines([summarise(FALLBACK_RUN)])
+
+    assert f"case case-c  model={MODEL},{FALLBACK}  env=local-live" in lines
+
+
+def test_print_report_case_answered_by_fallback_prints_the_fallback_price() -> None:
+    lines = _report_lines([summarise(FALLBACK_RUN)])
+
+    assert (
+        f"prices as of 2026-12-02 (USD per million tokens): {FALLBACK}: in $0.00 / out $0.00"
+        in lines
+    )
