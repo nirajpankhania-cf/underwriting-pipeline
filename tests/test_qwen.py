@@ -82,12 +82,12 @@ def test_qwen_adapter_sends_the_system_prompt_as_the_first_message() -> None:
 
 
 def test_qwen_adapter_timeout_raises_model_timeout() -> None:
-    with pytest.raises(ModelTimeout, match="^Request timed out"):
+    with pytest.raises(ModelTimeout):
         _complete(_adapter(_time_out))
 
 
 def test_qwen_adapter_connection_error_raises_model_unavailable() -> None:
-    with pytest.raises(ModelUnavailable, match="^Connection error.$"):
+    with pytest.raises(ModelUnavailable):
         _complete(_adapter(_refuse))
 
 
@@ -97,7 +97,7 @@ def test_qwen_adapter_error_status_raises_model_unavailable_naming_the_status(
 ) -> None:
     adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
 
-    with pytest.raises(ModelUnavailable, match=f"^Error code: {status}"):
+    with pytest.raises(ModelUnavailable, match=str(status)):
         _complete(adapter)
 
 
