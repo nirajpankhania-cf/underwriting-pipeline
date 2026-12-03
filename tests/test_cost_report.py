@@ -38,6 +38,7 @@ def _entry(
     status: Status = "ok",
     trace_id: str = "run-2",
     model: str = MODEL,
+    duration_ms: int = 1_000,
 ) -> TraceEntry:
     # One live attempt as the trace records it, built directly so every number is chosen.
     input_tokens, output_tokens = tokens
@@ -47,7 +48,7 @@ def _entry(
         step=step,
         agent=f"{step}_agent",
         timestamp=datetime(2026, 12, 3, tzinfo=UTC),
-        duration_ms=1_000,
+        duration_ms=duration_ms,
         input="in",
         input_source=[],
         output="out",
@@ -76,6 +77,19 @@ FALLBACK_RUN = [
     *[_entry("intake", tokens=(0, 0), status="timeout") for _ in range(3)],
     _entry("intake", model=FALLBACK),
     *[_entry(stage) for stage in STAGES[1:]],
+]
+
+# Intake answers; enrichment fails three times with growing tokens and the case escalates.
+ESCALATED_RUN = [
+    _entry("intake"),
+    *[_entry("enrichment", tokens=(n, n), status="invalid_output") for n in (10, 20, 30)],
+]
+
+# Intake alone, twice: once at first try in 1 s, once on the third try in 3 s at 300/300.
+QUICK_RUN = [_entry("intake")]
+SLOW_RUN = [
+    *[_entry("intake", tokens=(0, 0), status="timeout") for _ in range(2)],
+    _entry("intake", tokens=(300, 300), duration_ms=3_000),
 ]
 
 # The same case run twice into one trace file: a big first run, then 100/100 per stage.
@@ -107,6 +121,10 @@ def _report_lines(summaries: list[CaseSummary]) -> list[str]:
     lines: list[str] = []
     print_report(summaries, lines.append)
     return lines
+
+
+def _intake_row(lines: list[str]) -> str:
+    return next(line for line in lines if line.startswith("intake"))
 
 
 def _risk_row(lines: list[str]) -> str:
@@ -142,6 +160,26 @@ def test_summarise_takes_case_id_model_env_from_the_entries(summary: CaseSummary
 
 def test_summarise_case_answered_by_fallback_lists_primary_first() -> None:
     assert summarise(FALLBACK_RUN).models == (MODEL, FALLBACK)
+
+
+def test_summarise_failed_stage_shows_its_last_attempt_tokens() -> None:
+    assert summarise(ESCALATED_RUN).stages["enrichment"].input_tokens == 30
+
+
+def test_summarise_failed_stage_counts_every_attempt() -> None:
+    assert summarise(ESCALATED_RUN).stages["enrichment"].attempts == 3
+
+
+def test_summarise_escalated_case_lists_only_the_stages_that_ran() -> None:
+    assert tuple(summarise(ESCALATED_RUN).stages) == ("intake", "enrichment")
+
+
+def test_summarise_retried_stage_latency_is_the_successful_attempt_duration() -> None:
+    assert summarise(SLOW_RUN).stages["intake"].latency_ms == 3_000
+
+
+def test_summarise_total_latency_includes_failed_attempts() -> None:
+    assert summarise(SLOW_RUN).total.latency_ms == 1_000 + 1_000 + 3_000
 
 
 def test_summarise_orders_stages_as_the_pipeline_runs_them(summary: CaseSummary) -> None:
@@ -212,6 +250,24 @@ def test_mean_per_stage_averages_output_tokens_across_cases(
     two_summaries: list[CaseSummary],
 ) -> None:
     assert mean_per_stage(two_summaries)["intake"].output_tokens == 200
+
+
+def test_mean_per_stage_averages_latency_across_cases() -> None:
+    means = mean_per_stage([summarise(QUICK_RUN), summarise(SLOW_RUN)])
+
+    assert means["intake"].latency_ms == 2_000
+
+
+def test_mean_per_stage_averages_cost_across_cases() -> None:
+    means = mean_per_stage([summarise(QUICK_RUN), summarise(SLOW_RUN)])
+
+    assert means["intake"].cost_usd == pytest.approx(cost_usd(MODEL, 200, 200))
+
+
+def test_mean_per_stage_averages_attempts_across_cases() -> None:
+    means = mean_per_stage([summarise(QUICK_RUN), summarise(SLOW_RUN)])
+
+    assert means["intake"].attempts == 2
 
 
 # ---------- print_report ----------
@@ -295,3 +351,16 @@ def test_print_report_case_answered_by_fallback_prints_the_fallback_price() -> N
         f"prices as of 2026-12-02 (USD per million tokens): {FALLBACK}: in $0.00 / out $0.00"
         in lines
     )
+
+
+def test_print_report_flags_latency_over_budget_with_bang() -> None:
+    lines = _report_lines([summarise([_entry("intake", duration_ms=6_000)])])
+
+    assert "6.0s! (5.0s)" in _intake_row(lines)
+
+
+def test_print_report_flags_cost_over_budget_with_bang() -> None:
+    # 1000 * 8 + 1000 * 40 per million, against the 700 / 400 intake budget
+    lines = _report_lines([summarise([_entry("intake", tokens=(1_000, 1_000))])])
+
+    assert "$0.0480! ($0.0216)" in _intake_row(lines)
