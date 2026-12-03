@@ -147,12 +147,19 @@ class Escalation(Section):
     attempts: int = Field(ge=0)  # 0 when the stage broke before its first model call
 
 
+# The sections the four stages write, one each. Each is written once.
+WRITE_ONCE = ("intake", "enrichment", "risk", "recommendation")
+
+
 def _all_pending() -> dict[Stage, StageStatus]:
     return {stage: "pending" for stage in STAGES}
 
 
 class CaseRecord(BaseModel):
-    """One application's full state. Only the orchestrator reads or writes it."""
+    """One application's full state. Only the orchestrator reads or writes it.
+
+    The four stage sections are write-once: assigning one that is already set raises.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -172,6 +179,11 @@ class CaseRecord(BaseModel):
     decision_overrides: list[str] = []  # why decision is refer when the recommendation is not
     escalation: Escalation | None = None
     fallback_stages: list[Stage] = []  # stages the fallback model answered
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in WRITE_ONCE and getattr(self, name) is not None:
+            raise AttributeError(f"section {name} is already written")
+        super().__setattr__(name, value)
 
     @model_validator(mode="after")
     def guardrails(self) -> "CaseRecord":

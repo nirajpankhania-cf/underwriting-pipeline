@@ -311,6 +311,34 @@ def test_case_record_overridden_approve_with_its_reason_accepted() -> None:
     assert referred.decision == "refer"
 
 
+# ---------- CaseRecord sections ----------
+
+SECTIONS = [
+    ("intake", _intake()),
+    ("enrichment", _enrichment()),
+    ("risk", _risk()),
+    ("recommendation", _recommendation()),
+]
+SECTION_IDS = [name for name, _ in SECTIONS]
+
+
+@pytest.mark.parametrize(("section", "value"), SECTIONS, ids=SECTION_IDS)
+def test_case_record_empty_section_assignment_accepted(section: str, value: object) -> None:
+    record = _case()
+
+    setattr(record, section, value)
+
+    assert getattr(record, section) == value
+
+
+@pytest.mark.parametrize(("section", "value"), SECTIONS, ids=SECTION_IDS)
+def test_case_record_written_section_assigned_again_raises(section: str, value: object) -> None:
+    record = _case(**{section: value})
+
+    with pytest.raises(AttributeError):
+        setattr(record, section, value)
+
+
 # ---------- CaseRecord.checked_json ----------
 
 
