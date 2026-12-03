@@ -6,6 +6,10 @@ Usage: python scripts/run_case.py --case low-risk   (ids are in fixtures/applica
 With --inject-timeout, every model call made by that one agent times out before it leaves the
 machine, so the terminal shows the retries, the backoff and the escalation. The other agents
 run live as normal.
+
+With UNDERWRITING_FALLBACK=1 in the environment, the Qwen model from QWEN_BASE_URL and
+QWEN_MODEL gets three attempts of its own before a stage escalates. Injected timeouts hit
+only the primary, so --inject-timeout shows the fallback answering.
 """
 
 import argparse
@@ -17,9 +21,10 @@ from dotenv import load_dotenv
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import Completion, ModelClient, ModelTimeout
+from underwriting.llm import Completion, ModelClient, ModelTimeout, with_fallback
 from underwriting.logging_setup import configure_logging
 from underwriting.pipeline import run_case
+from underwriting.qwen import QwenAdapter
 from underwriting.state import STAGES, Stage
 from underwriting.tracing import print_trace
 
@@ -70,9 +75,10 @@ def main() -> None:
         trace_path.unlink()  # a rerun must not append to the last run's attempts
         print(f"removed the previous trace {trace_path}")
 
-    client: ModelClient = FoundryAdapter()
+    primary: ModelClient = FoundryAdapter()
     if args.inject:
-        client = TimeoutInjector(client, SYSTEM_PROMPTS[args.inject])
+        primary = TimeoutInjector(primary, SYSTEM_PROMPTS[args.inject])
+    client = with_fallback(primary, QwenAdapter)
 
     case = cases[args.case_id]
     record = run_case(
@@ -84,6 +90,8 @@ def main() -> None:
     )
     print_trace(trace_path)
     print(f"status={record.status} decision={record.decision} expected={case.expected_decision}")
+    if record.fallback_stages:
+        print(f"fallback_stages={record.fallback_stages}")
     if record.escalation is not None:
         print(f"escalation={record.escalation.model_dump_json()}")
         print(f"stage_status={record.stage_status}")

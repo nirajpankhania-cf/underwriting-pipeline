@@ -36,8 +36,9 @@ testpaths = ["tests"]
 # costs tokens by accident; `pytest -m slow` opts in, and conftest skips them without a key.
 addopts = "--strict-markers -m 'not slow'"
 markers = [
-    "slow: calls the real model through Foundry (deselected by default; run with -m slow)",
+    "slow: calls a real model (deselected by default; run with -m slow)",
     "eval: costs tokens; skipped when ANTHROPIC_FOUNDRY_API_KEY is not set",
+    "qwen: calls the fallback model instead; skipped when QWEN_API_KEY is not set",
 ]
 
 [tool.ruff]

@@ -1,4 +1,6 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
@@ -6,6 +8,7 @@ from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
 from underwriting.agents.intake import intake_agent
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
+from underwriting.qwen import QwenAdapter
 from underwriting.state import IntakeInput, IntakeOutput
 from underwriting.tracing import StageTrace
 
@@ -91,3 +94,15 @@ def test_real_intake_agent_copies_coverage(real_intake: IntakeOutput) -> None:
 @pytest.mark.eval
 def test_real_intake_agent_reports_annual_mileage_missing(real_intake: IntakeOutput) -> None:
     assert "policy.annual_mileage" in real_intake.missing_fields
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+@pytest.mark.qwen
+def test_real_intake_agent_on_qwen_passes_the_gate(tmp_path: Path) -> None:
+    trace = make_trace(tmp_path / "intake.jsonl")
+
+    output = intake_agent(IntakeInput(raw_application=APPLICATION), QwenAdapter(), trace)
+
+    assert output.applicant.full_name == "Priya Shah"
+    assert trace.entries[-1].model == os.environ["QWEN_MODEL"]

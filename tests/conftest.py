@@ -22,8 +22,9 @@ as `sleep=backoff_waits.append`, so nothing sleeps. `fake_model_name` names the 
 clears CI for tests that use a fake client; real-model tests must not request it.
 
 Real-model tests. load_dotenv runs here so the eval skip rule can see the key in .env. Plain
-`pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs them, and every eval
-test skips when ANTHROPIC_FOUNDRY_API_KEY is not set.
+`pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs them. An eval test
+marked qwen skips when QWEN_API_KEY is not set, and every other eval test skips when
+ANTHROPIC_FOUNDRY_API_KEY is not set.
 """
 
 import json
@@ -239,9 +240,7 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    if os.environ.get("ANTHROPIC_FOUNDRY_API_KEY"):
-        return
-    skip = pytest.mark.skip(reason="ANTHROPIC_FOUNDRY_API_KEY is not set")
     for item in items:
-        if "eval" in item.keywords:
-            item.add_marker(skip)
+        key = "QWEN_API_KEY" if "qwen" in item.keywords else "ANTHROPIC_FOUNDRY_API_KEY"
+        if "eval" in item.keywords and not os.environ.get(key):
+            item.add_marker(pytest.mark.skip(reason=f"{key} is not set"))
