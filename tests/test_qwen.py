@@ -1,0 +1,108 @@
+import json
+from collections.abc import Callable
+
+import httpx2
+import pytest
+from openai import OpenAI
+
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
+from underwriting.qwen import QwenAdapter
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+# What an OpenAI-compatible host returns for one reply, 11 tokens in and 5 out.
+REPLY = {
+    "id": "chatcmpl-fake",
+    "object": "chat.completion",
+    "created": 0,
+    "model": "qwen-test",
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "Underwriting"},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16},
+}
+
+
+@pytest.fixture(autouse=True)
+def qwen_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("QWEN_MODEL", "qwen-test")
+    monkeypatch.delenv("CI", raising=False)
+
+
+def _adapter(handler: Handler) -> QwenAdapter:
+    # A real SDK client whose requests go to `handler` instead of the network.
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    sdk = OpenAI(api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=http)
+    return QwenAdapter(sdk)
+
+
+def _complete(adapter: QwenAdapter) -> Completion:
+    return adapter.complete(system="sys", user="usr", max_tokens=64, timeout=30.0)
+
+
+def _answer(sent: list[httpx2.Request]) -> Handler:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(200, json=REPLY)
+
+    return handler
+
+
+def _time_out(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _refuse(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("refused", request=request)
+
+
+# ---------- QwenAdapter.complete ----------
+
+
+def test_qwen_adapter_reply_returns_text_with_tokens_plus_model() -> None:
+    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "qwen-test")
+
+
+def test_qwen_adapter_sends_the_system_prompt_as_the_first_message() -> None:
+    sent: list[httpx2.Request] = []
+    expected = {
+        "model": "qwen-test",
+        "max_tokens": 64,
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}],
+    }
+
+    _complete(_adapter(_answer(sent)))
+
+    (request,) = sent
+    assert json.loads(request.content) == expected
+
+
+def test_qwen_adapter_timeout_raises_model_timeout() -> None:
+    with pytest.raises(ModelTimeout, match="^Request timed out"):
+        _complete(_adapter(_time_out))
+
+
+def test_qwen_adapter_connection_error_raises_model_unavailable() -> None:
+    with pytest.raises(ModelUnavailable, match="^Connection error.$"):
+        _complete(_adapter(_refuse))
+
+
+@pytest.mark.parametrize("status", [429, 500, 404, 401], ids=str)
+def test_qwen_adapter_error_status_raises_model_unavailable_naming_the_status(
+    status: int,
+) -> None:
+    adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
+
+    with pytest.raises(ModelUnavailable, match=f"^Error code: {status}"):
+        _complete(adapter)
+
+
+# ---------- detect_env ----------
+
+
+def test_detect_env_qwen_adapter_outside_ci_is_local_live() -> None:
+    assert detect_env(_adapter(_answer([]))) == "local-live"

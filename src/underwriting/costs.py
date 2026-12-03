@@ -25,6 +25,8 @@ USD_PER_MTOK: dict[str, Price] = {
     "claude-opus-5-5": Price(input_usd=4.0, output_usd=20.0),
     "claude-sonnet-5-5": Price(input_usd=2.0, output_usd=10.0),
     "claude-haiku-5-5": Price(input_usd=0.10, output_usd=0.50),  # prompts up to 100K tokens
+    # The fallback model runs locally under Ollama, so it has no per-token price.
+    "qwen3-coder:latest": Price(input_usd=0.0, output_usd=0.0),
 }
 
 

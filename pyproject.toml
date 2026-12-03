@@ -9,6 +9,7 @@ description = "Four-agent insurance underwriting pipeline (course assignment)"
 requires-python = ">=3.11"
 dependencies = [
     "anthropic",
+    "openai",
     "pydantic>=2",
     "structlog",
     "python-dotenv",
