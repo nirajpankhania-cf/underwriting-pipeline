@@ -2,19 +2,17 @@
 
 ## 1. One-time setup
 
-In Zed's terminal, inside your cloned repo:
+In Zed's terminal, inside your cloned repo. At Milestone 0 these commands ran on the starter zip; on a clone of the repo as it is now, skip the `unzip` line and everything after `pre-commit install`.
 
 ```
 git checkout -b m0-scaffold                          # never work on main, even for the first commit
 unzip ~/Downloads/underwriting-starter.zip -d .     # adjust the path to where you saved it
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-ruff check . && ruff format --check . && mypy && pytest     # expect 1 passed
+pip install -e ".[dev]" -c constraints.txt
+ruff check . && ruff format --check . && mypy && pyright && python scripts/check_tests.py && pytest
 cp .env.example .env                                 # then fill in the three values
 
-cp docs/pre-commit-config.example.yaml .pre-commit-config.yaml
 pre-commit install                                   # hooks now run on every commit
-pre-commit autoupdate                                # refresh hook versions
 
 git add CLAUDE.md pyproject.toml .gitignore .env.example .pre-commit-config.yaml .github docs src tests
 git status                                           # confirm .env is NOT listed
@@ -56,7 +54,7 @@ One branch has one purpose. A milestone is often several branches; the full list
 2. **Fresh context.** `/clear`. `CLAUDE.md` and `docs/PLAN.md` carry everything the agent needs, and a clean thread stops earlier work leaking into the next step.
 3. **State the goal.** `/pstack:poteto-mode` followed by the prompt from section 4. pstack picks a playbook from the goal.
 4. **Read its plan before it codes.** If it proposes anything beyond this branch's purpose, say no. This is the most common way the staged build gets lost.
-5. **Run it yourself.** `ruff check . && ruff format --check . && mypy && pytest`, plus `pytest -m slow` when the branch has live tests. Read the live output: "reasonable" is your judgment, not the agent's.
+5. **Run it yourself.** `ruff check . && ruff format --check . && mypy && pyright && python scripts/check_tests.py && pytest`, plus `pytest -m slow` when the branch has slow tests. Read the live output: "reasonable" is your judgment, not the agent's.
 6. **Read the diff.** `git diff main`. You have to explain this code in a PDF. If you cannot explain a line, ask the agent or have it simplified.
 7. **Screenshot** what section 5 lists, while it is on screen.
 8. **Commit.** The agent makes small commits on the branch as it goes, following the Git rules in `CLAUDE.md`. Check them with `git log --oneline main..` and make sure each message says what and why.
@@ -103,7 +101,7 @@ Run it yourself. If it prints a reply and three numbers, Foundry works for your 
 Two branches, one prompt each. Merge `m1-design-doc` (only `docs/DESIGN.md`) first, then do the models on `m1-state-models` in a new thread, so the history shows design before implementation.
 
 On `m1-design-doc`:
-> Milestone 1, design doc only. Write `docs/DESIGN.md` for me to review. Base it on section 3 and the budget table in section 4 of `docs/PLAN.md`. Cover: the state decision (shared case record that only the orchestrator reads and writes), why not pure message passing, the reads/writes table per agent, what happens to the record on failure, and the per-agent token and latency budget with the "actual" columns left blank. Leave the cost budget as "from prices"; do not guess Fable 5-1 prices. Keep it to about one page, in plain first-person prose, since it gets screenshotted for the PDF. Before writing, ask me any questions where the plan leaves a real gap. No code, no other files.
+> Milestone 1, design doc only. Write `docs/DESIGN.md` for me to review. Base it on section 3 and the budget table in section 4 of `docs/PLAN.md`. Cover: the state decision (shared case record that only the orchestrator reads and writes), why not pure message passing, the reads/writes table per agent, what happens to the record on failure, and the per-agent token and latency budget with the "actual" columns left blank. Leave the cost budget as "from prices"; do not guess the model's prices. Keep it to about one page, in plain first-person prose, since it gets screenshotted for the PDF. Before writing, ask me any questions where the plan leaves a real gap. No code, no other files.
 
 Read the document before merging. It is the graded design decision and you have to be able to explain it.
 
@@ -113,7 +111,7 @@ On `m1-state-models`:
 Two branches: merge `m1-design-doc` (only `docs/DESIGN.md`) first, then do the models on `m1-state-models`, so the history shows design before implementation.
 
 **M2, four standalone agents** (one branch and one prompt per agent, in order)
-> Milestone 2, intake agent only. Create a minimal `call_llm` in `llm.py` (one call, parse JSON into a Pydantic model, return the parsed output with token counts; no retry and no tracing yet), a fake client in `tests/fakes.py`, and `agents/intake.py` as a standalone function with typed input and output. Add a unit test with a hardcoded personal auto application and a canned model reply, a test that a malformed reply raises, and one `@pytest.mark.live` test using the same hardcoded input. No orchestration and no other agents.
+> Milestone 2, intake agent only. Create a minimal `call_llm` in `llm.py` (one call, parse JSON into a Pydantic model, return the parsed output with token counts; no retry and no tracing yet), a fake client in `tests/conftest.py`, and `agents/intake.py` as a standalone function with typed input and output. Add a unit test with a hardcoded personal auto application and a canned model reply, a test that a malformed reply raises, and one `@pytest.mark.slow` test using the same hardcoded input. No orchestration and no other agents.
 
 Repeat for enrichment (add the fixture lookup data), risk scoring, and recommendation, replacing the agent name. Each is tested with a hand-written input, not another agent's output.
 
@@ -131,7 +129,7 @@ Then the same for recommendation, including the code-level range check on the ri
 Run the three cases yourself, copy the traces to `docs/sample_traces/`, and write the Part 4 analysis yourself from the report.
 
 **M6, failure handling**
-> Milestone 6. Implement rule 8 of `CLAUDE.md` and the Milestone 6 design in the plan: per-call timeout, 3 attempts with 1 s then 2 s backoff, `AgentFailure`, orchestrator escalation to refer-to-human. Add `--inject-timeout <agent>` to `run_case.py`. Tests on fakes: fails once then succeeds (recovers, two trace entries); always times out in risk scoring (three trace entries, case referred, escalation reason present, no risk score written, recommendation agent not called, no exception escapes). Backoff waits must be skippable in tests so the suite stays fast.
+> Milestone 6. Implement rule 9 of `CLAUDE.md` and the Milestone 6 design in the plan: per-call timeout, 3 attempts with 1 s then 2 s backoff, `AgentFailure`, orchestrator escalation to refer-to-human. Add `--inject-timeout <agent>` to `run_case.py`. Tests on fakes: fails once then succeeds (recovers, two trace entries); always times out in risk scoring (three trace entries, case referred, escalation reason present, no risk score written, recommendation agent not called, no exception escapes). Backoff waits must be skippable in tests so the suite stays fast.
 
 Then run the review playbook on the diff, asking specifically: "is there any path where an upstream failure still produces approve or deny?"
 
@@ -143,7 +141,7 @@ Then run the review playbook on the diff, asking specifically: "is there any pat
 | PDF item | From | What to capture |
 |---|---|---|
 | 1. State design and rationale | M1 | `docs/DESIGN.md` |
-| 2. Agent unit tests and passing output | M2 | Each of the four test files, then `pytest -v` in the terminal; also `pytest -m live -v` |
+| 2. Agent unit tests and passing output | M2 | Each of the four test files, then `pytest -v` in the terminal; also `pytest -m slow -v` |
 | 3. Pipeline code and state mechanism | M4 | `pipeline.py` and `state.py` |
 | 4. Tracing implementation | M3 | `tracing.py` and the trace call inside `llm.py` |
 | 5. Three full traces | M5 | Pretty-printed trace for each case |
