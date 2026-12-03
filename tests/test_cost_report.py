@@ -26,7 +26,7 @@ TOKENS: dict[Stage, tuple[int, int]] = {
     "recommendation": (1000, 400),
 }
 
-FLAT_TOKENS: dict[Stage, tuple[int, int]] = {stage: (100, 100) for stage in STAGES}
+FLAT_TOKENS: dict[Stage, tuple[int, int]] = dict.fromkeys(STAGES, (100, 100))
 
 
 def _entry(
@@ -103,7 +103,7 @@ def _write_trace(
     for stage, (input_tokens, output_tokens) in stage_tokens.items():
         trace = StageTrace(path, case_id, "t", stage, f"{stage}_agent", [], stage, "local-fake")
         if stage == "risk_scoring":
-            with (
+            with (  # noqa: PT012 trace.attempt must re-raise what its body raises
                 pytest.raises(InvalidOutput),
                 trace.attempt(model=model, prompt_version="v1", input="in", source_ids=[]) as span,
             ):

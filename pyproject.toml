@@ -60,11 +60,25 @@ fail_under = 99  # measured 99.49% on 2026-12-03 (two unreachable lines)
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# Lint and format Python only, not code blocks inside the Markdown docs
-extend-exclude = ["*.md"]
+# Lint and format Python only, not code blocks inside the Markdown docs, and not the
+# untracked local .claude/ folder, so `ruff check .` at the root sees what CI sees.
+extend-exclude = ["*.md", ".claude"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
+select = [
+    "E", "F", "I", "B", "UP",  # errors, imports, bugbear, modern syntax
+    "S", "BLE", "DTZ",         # security, blind except, naive datetimes
+    "SIM", "C4", "PTH", "RUF", # simpler code, comprehensions, pathlib, ruff's own
+    "PT", "N", "ARG",          # pytest style, naming, unused arguments
+]
+# AgentFailure, ModelTimeout and the rest are named in CLAUDE.md and the design; an Error
+# suffix would rename the public failure types for no change in behaviour.
+ignore = ["N818"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, run the CLI scripts in a subprocess, and request fixtures for their side
+# effects (an argument the body never reads, or a handler that ignores its request).
+"tests/**" = ["S101", "S603", "ARG001", "ARG005"]
 
 [tool.pyright]
 include = ["src", "tests", "scripts"]
