@@ -12,7 +12,7 @@ files import these by name and keep file-local data at their own top.
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
 text or exception, is used once in order, and every complete() call is recorded in `calls`.
 Its model is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
-timeout() and connection_error() build the port's two failures.
+timeout(), connection_error() and rejected() build the port's three failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
 the structlog events. read_entries and read_case read back what the run wrote to disk, and
@@ -40,7 +40,14 @@ from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from underwriting.llm import Completion, LLMClient, ModelTimeout, ModelUnavailable, Sleep
+from underwriting.llm import (
+    Completion,
+    LLMClient,
+    ModelRejected,
+    ModelTimeout,
+    ModelUnavailable,
+    Sleep,
+)
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -158,6 +165,11 @@ def timeout() -> ModelTimeout:
 def connection_error() -> ModelUnavailable:
     """What an adapter raises when the connection drops."""
     return ModelUnavailable("Connection error.")
+
+
+def rejected() -> ModelRejected:
+    """What an adapter raises when the host refuses the request, such as for an expired key."""
+    return ModelRejected("Error code: 401 - invalid api key")
 
 
 class FakeClient:

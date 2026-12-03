@@ -5,9 +5,9 @@ The only module that imports openai.
 
 import os
 
-from openai import APIError, APITimeoutError, OpenAI
+from openai import APIError, APIStatusError, APITimeoutError, OpenAI
 
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, status_failure
 
 
 class OpenAICompatAdapter:
@@ -36,7 +36,9 @@ class OpenAICompatAdapter:
             )
         except APITimeoutError as exc:
             raise ModelTimeout(str(exc)) from exc
-        except APIError as exc:  # a dropped connection, or an error status such as 429 or 500
+        except APIStatusError as exc:
+            raise status_failure(exc.status_code, str(exc)) from exc
+        except APIError as exc:  # a dropped connection
             raise ModelUnavailable(str(exc)) from exc
         if not response.choices:
             raise ModelUnavailable("the reply had no choices")

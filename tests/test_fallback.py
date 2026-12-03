@@ -10,6 +10,7 @@ from conftest import (
     named,
     read_case,
     read_entries,
+    rejected,
     run_pipeline,
     timeout,
 )
@@ -113,6 +114,17 @@ def test_call_llm_primary_answering_never_calls_the_fallback(
     fallback = FakeClient(model=FALLBACK)  # no replies: a call would raise
 
     _ask(FallbackClient(FakeClient(timeout(), GOOD), fallback), trace, backoff_waits.append)
+
+    assert fallback.calls == []
+
+
+def test_call_llm_primary_rejecting_the_request_never_calls_the_fallback(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    fallback = FakeClient(GOOD, model=FALLBACK)
+
+    with pytest.raises(AgentFailure):
+        _ask(FallbackClient(FakeClient(rejected()), fallback), trace, backoff_waits.append)
 
     assert fallback.calls == []
 

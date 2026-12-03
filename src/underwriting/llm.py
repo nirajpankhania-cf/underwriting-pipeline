@@ -28,7 +28,19 @@ class ModelTimeout(Exception):
 
 
 class ModelUnavailable(Exception):
-    """The model could not be reached, or answered with an error status."""
+    """The model could not be reached, or answered with a status that may clear, such as 503."""
+
+
+class ModelRejected(Exception):
+    """The host refused the request itself, such as a bad key. Another attempt cannot help."""
+
+
+def status_failure(status: int, message: str) -> ModelRejected | ModelUnavailable:
+    """What an adapter raises for an error status. Below 500 the request itself was refused,
+    except a request timeout (408), a conflict (409) or a rate limit (429), which can clear."""
+    if status < 500 and status not in (408, 409, 429):
+        return ModelRejected(message)
+    return ModelUnavailable(message)
 
 
 @dataclass(frozen=True)
@@ -40,7 +52,8 @@ class Completion:
 
 
 class ModelClient(Protocol):
-    """The port every model sits behind. An adapter raises ModelTimeout or ModelUnavailable."""
+    """The port every model sits behind. An adapter raises ModelTimeout, ModelUnavailable or
+    ModelRejected."""
 
     @property
     def model(self) -> str: ...  # traced on every attempt, including one that raised
@@ -76,12 +89,13 @@ class InvalidOutput(Exception):
 
 
 class AgentFailure(Exception):
-    """Every attempt failed. The orchestrator turns this into an escalation."""
+    """Every attempt failed, or one was rejected. The orchestrator turns this into an escalation."""
 
-    def __init__(self, attempts: int, error: str) -> None:
+    def __init__(self, attempts: int, error: str, *, rejected: bool = False) -> None:
         super().__init__(f"failed after {attempts} attempts: {error}")
         self.attempts = attempts
         self.error = error
+        self.rejected = rejected  # the host refused the request: no other model is tried
 
 
 @dataclass(frozen=True)
@@ -119,7 +133,8 @@ def call_llm(
 
     A timeout, an unavailable model, or a reply that fails validation is a failed attempt.
     When the last attempt fails, a FallbackClient's second model gets attempts 4 to 6.
-    When those fail too, or there is no fallback, raises AgentFailure.
+    When those fail too, or there is no fallback, raises AgentFailure. A rejected request
+    raises AgentFailure at once: no retry, no wait and no fallback.
     """
 
     def ask(model_client: ModelClient, attempt: int) -> LLMResult[T]:
@@ -142,6 +157,8 @@ def call_llm(
     try:
         return _with_retries(partial(ask, client.primary), first=1, sleep=sleep)
     except AgentFailure as failure:
+        if failure.rejected:
+            raise
         log.warning(
             "llm_fallback",
             failed_model=client.primary.model,
@@ -157,10 +174,11 @@ def _with_retries(ask: Callable[[int], LLMResult[T]], *, first: int, sleep: Slee
     while True:
         try:
             return ask(attempt)
+        except ModelRejected as exc:
+            raise AgentFailure(attempt, _describe(exc), rejected=True) from exc
         except (ModelTimeout, ModelUnavailable, InvalidOutput) as exc:
-            error = f"{type(exc).__name__}: {_first_line(str(exc))}"
             if attempt == last:
-                raise AgentFailure(attempt, error) from exc
+                raise AgentFailure(attempt, _describe(exc)) from exc
             wait = BACKOFF_SECONDS[attempt - first]
             log.warning("llm_retry", attempt=attempt, error=type(exc).__name__, wait_s=wait)
             sleep(wait)
@@ -193,7 +211,7 @@ def _attempt(
             reply = client.complete(
                 system=system, user=user, max_tokens=max_tokens, timeout=timeout
             )
-        except (ModelTimeout, ModelUnavailable) as exc:
+        except (ModelTimeout, ModelUnavailable, ModelRejected) as exc:
             span.status = "timeout" if isinstance(exc, ModelTimeout) else "error"
             raise
         span.input_tokens = reply.input_tokens
@@ -207,6 +225,10 @@ def _attempt(
             raise InvalidOutput(str(exc)) from exc
         span.status = "ok"
     return LLMResult(output, span.input_tokens, span.output_tokens)
+
+
+def _describe(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {_first_line(str(exc))}"
 
 
 def _first_line(text: str) -> str:

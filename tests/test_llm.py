@@ -1,5 +1,5 @@
 import pytest
-from conftest import FakeClient, connection_error, timeout
+from conftest import FakeClient, connection_error, rejected, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 from underwriting.llm import AgentFailure, Sleep, call_llm, detect_env
@@ -309,6 +309,54 @@ def test_call_llm_three_timeouts_traces_three_timeout_attempts(trace: StageTrace
 @pytest.mark.usefixtures("three_timeouts")
 def test_call_llm_three_timeouts_waits_one_then_two_seconds(backoff_waits: list[float]) -> None:
     assert backoff_waits == [1.0, 2.0]
+
+
+def test_call_llm_rejected_request_raises_agent_failure_after_one_attempt(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient(rejected(), GOOD), trace, backoff_waits.append)
+
+    assert raised.value.attempts == 1
+    assert raised.value.error.startswith("ModelRejected: ")
+
+
+def test_call_llm_rejected_request_calls_client_once(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(rejected(), GOOD)  # a retry would get GOOD and succeed
+
+    with pytest.raises(AgentFailure):
+        _ask(client, trace, backoff_waits.append)
+
+    assert len(client.calls) == 1
+
+
+def test_call_llm_rejected_request_never_waits(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(rejected(), GOOD), trace, backoff_waits.append)
+
+    assert backoff_waits == []
+
+
+def test_call_llm_rejected_request_traces_one_error_attempt(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(rejected(), GOOD), trace, backoff_waits.append)
+
+    assert _statuses(trace) == ["error"]
+
+
+def test_call_llm_rejected_after_a_timeout_stops_at_attempt_two(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient(timeout(), rejected(), GOOD), trace, backoff_waits.append)
+
+    assert raised.value.attempts == 2
 
 
 def test_call_llm_context_allowing_the_verdict_passes_the_gate(

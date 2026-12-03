@@ -5,7 +5,7 @@ import httpx2
 import pytest
 from openai import OpenAI
 
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
+from underwriting.llm import Completion, ModelRejected, ModelTimeout, ModelUnavailable, detect_env
 from underwriting.openai_compat import OpenAICompatAdapter
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
@@ -25,6 +25,10 @@ REPLY = {
     ],
     "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16},
 }
+
+# A busy or broken host may answer the next attempt; a refused request never will.
+RETRYABLE_STATUSES = [408, 409, 429, 500, 503]
+REJECTED_STATUSES = [400, 401, 403, 404, 413, 422]
 
 
 @pytest.fixture(autouse=True)
@@ -58,6 +62,10 @@ def _time_out(request: httpx2.Request) -> httpx2.Response:
 
 def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
+
+
+def _status(status: int) -> Handler:
+    return lambda request: httpx2.Response(status, json={"error": "refused"})
 
 
 # ---------- OpenAICompatAdapter ----------
@@ -103,14 +111,16 @@ def test_openai_compat_adapter_connection_error_raises_model_unavailable() -> No
         _complete(_adapter(_refuse))
 
 
-@pytest.mark.parametrize("status", [429, 500, 404, 401], ids=str)
-def test_openai_compat_adapter_error_status_raises_model_unavailable_naming_the_status(
-    status: int,
-) -> None:
-    adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
+@pytest.mark.parametrize("status", RETRYABLE_STATUSES, ids=str)
+def test_openai_compat_adapter_retryable_status_raises_model_unavailable(status: int) -> None:
+    with pytest.raises(ModelUnavailable):
+        _complete(_adapter(_status(status)))
 
-    with pytest.raises(ModelUnavailable, match=str(status)):
-        _complete(adapter)
+
+@pytest.mark.parametrize("status", REJECTED_STATUSES, ids=str)
+def test_openai_compat_adapter_rejected_status_raises_model_rejected(status: int) -> None:
+    with pytest.raises(ModelRejected):
+        _complete(_adapter(_status(status)))
 
 
 def test_openai_compat_adapter_reply_without_choices_raises_model_unavailable() -> None:

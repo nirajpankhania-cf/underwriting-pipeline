@@ -14,6 +14,7 @@ from conftest import (
     named,
     read_case,
     read_entries,
+    rejected,
     run_pipeline,
     timeout,
 )
@@ -37,6 +38,7 @@ SECTIONS = ("intake", "enrichment", "risk", "recommendation")
 
 TIMEOUT_ERROR = f"ModelTimeout: {timeout()}"
 INVALID_ERROR = "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
+REJECTED_ERROR = f"ModelRejected: {rejected()}"
 
 # Trace entries as (step, attempt, status).
 OK_UNTIL_RISK = [("intake", 1, "ok"), ("enrichment", 1, "ok")]
@@ -267,6 +269,20 @@ def test_run_case_risk_scoring_failing_three_times_never_calls_the_recommendatio
     run_pipeline(tmp_path, client, backoff_waits.append)
 
     assert len(client.calls) == 5  # intake, enrichment, three risk scoring attempts
+
+
+# ---------- run_case: a request the host rejects ----------
+
+
+def test_run_case_rejected_request_escalates_after_one_attempt(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    # The second reply would answer intake if the rejection were retried.
+    client = FakeClient(rejected(), *COMPLETE_REPLIES)
+
+    record, _ = run_pipeline(tmp_path, client, backoff_waits.append)
+
+    assert record.escalation == Escalation(failed_stage="intake", error=REJECTED_ERROR, attempts=1)
 
 
 # ---------- run_case: an error nothing retries ----------

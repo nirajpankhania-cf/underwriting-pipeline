@@ -2,9 +2,9 @@
 
 import os
 
-from anthropic import AnthropicFoundry, APIError, APITimeoutError
+from anthropic import AnthropicFoundry, APIError, APIStatusError, APITimeoutError
 
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, status_failure
 
 
 class FoundryAdapter:
@@ -27,7 +27,9 @@ class FoundryAdapter:
             )
         except APITimeoutError as exc:
             raise ModelTimeout(str(exc)) from exc
-        except APIError as exc:  # a dropped connection, or an error status such as 429 or 500
+        except APIStatusError as exc:
+            raise status_failure(exc.status_code, str(exc)) from exc
+        except APIError as exc:  # a dropped connection
             raise ModelUnavailable(str(exc)) from exc
         text = "".join(block.text for block in response.content if block.type == "text")
         usage = response.usage
