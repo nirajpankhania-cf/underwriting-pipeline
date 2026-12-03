@@ -1,5 +1,6 @@
 import json
 import os
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +19,10 @@ from conftest import (
     read_entries,
     run_pipeline,
 )
+from pydantic import ValidationError
 from structlog.typing import EventDict
 
+from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
 from underwriting.tracing import print_trace
 
@@ -116,6 +119,11 @@ def priced_outcome(
 ) -> Outcome:
     monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
     return run_pipeline(tmp_path, client, backoff_waits.append)
+
+
+def _run_escaping_case(tmp_path: Path, client: FakeClient) -> None:
+    # Joined to cases_dir as it stands, this id would put the file one folder up.
+    run_case("../escaped", APPLICATION, client, cases_dir=tmp_path / "cases", traces_dir=tmp_path)
 
 
 def _sent(client: FakeClient, call: int) -> Any:
@@ -258,6 +266,18 @@ def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
     run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
 
     assert CaseRecord.model_validate_json(held.read_text(encoding="utf-8")) == first
+
+
+def test_run_case_path_like_case_id_raises(tmp_path: Path, client: FakeClient) -> None:
+    with pytest.raises(ValidationError):
+        _run_escaping_case(tmp_path, client)
+
+
+def test_run_case_path_like_case_id_writes_nothing(tmp_path: Path, client: FakeClient) -> None:
+    with suppress(ValidationError):
+        _run_escaping_case(tmp_path, client)
+
+    assert list(tmp_path.rglob("*")) == []
 
 
 # ---------- run_case: the final decision ----------

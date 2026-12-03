@@ -156,7 +156,8 @@ class CaseRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    case_id: str
+    # It names the case and trace files, so it must be a plain file name and never a path.
+    case_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
     trace_id: str
     created_at: datetime
     schema_version: int = 1

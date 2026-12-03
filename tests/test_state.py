@@ -332,3 +332,34 @@ def test_checked_json_record_assigned_into_a_breach_raises() -> None:
 def test_case_record_unknown_field_raises() -> None:
     with pytest.raises(ValidationError):
         _case(notes="smuggled")
+
+
+# ---------- CaseRecord.case_id ----------
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["low-risk", "case_001", "7", "a" * 64],
+    ids=["hyphen", "underscore", "one-digit", "64-characters"],
+)
+def test_case_record_file_safe_case_id_accepted(case_id: str) -> None:
+    assert _case(case_id=case_id).case_id == case_id
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["../../tmp/x", "a/b", "-starts-with-hyphen", "", "a" * 65, "case 001", "case.json", "zoë"],
+    ids=[
+        "parent-path",
+        "slash",
+        "leading-hyphen",
+        "empty",
+        "65-characters",
+        "space",
+        "dot",
+        "non-ascii",
+    ],
+)
+def test_case_record_case_id_unsafe_as_a_file_name_raises(case_id: str) -> None:
+    with pytest.raises(ValidationError):
+        _case(case_id=case_id)
