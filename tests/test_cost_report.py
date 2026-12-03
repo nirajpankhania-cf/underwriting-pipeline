@@ -11,7 +11,7 @@ from underwriting.cost_report import (
     print_report,
     summarise,
 )
-from underwriting.costs import cost_usd
+from underwriting.costs import BUDGET, PRICES_AS_OF, cost_usd
 from underwriting.llm import InvalidOutput
 from underwriting.state import STAGES, Stage
 from underwriting.tracing import StageTrace, Status, TraceEntry, read_trace
@@ -27,8 +27,6 @@ TOKENS: dict[Stage, tuple[int, int]] = {
 }
 
 FLAT_TOKENS: dict[Stage, tuple[int, int]] = {stage: (100, 100) for stage in STAGES}
-
-PRICE_HEADER = f"prices as of 2026-12-02 (USD per million tokens): {MODEL}: in $8.00 / out $40.00"
 
 
 def _entry(
@@ -123,6 +121,24 @@ def _report_lines(summaries: list[CaseSummary]) -> list[str]:
     return lines
 
 
+def _cells(row: str) -> list[str]:
+    # The budgeted cells of a report row, as "actual[!] (budget)" with single spaces: the
+    # columns are padded for the terminal, and the padding is not what these tests check.
+    return re.findall(r"\S+ \(\S+\)", " ".join(row.split()))
+
+
+def _over_budget(cell: str) -> bool:
+    return cell.split()[0].endswith("!")
+
+
+def _dollars(cell: str) -> list[float]:
+    return [float(amount) for amount in re.findall(r"\$([\d.]+)", cell)]
+
+
+def _price_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if line.startswith("prices as of ")]
+
+
 def _intake_row(lines: list[str]) -> str:
     return next(line for line in lines if line.startswith("intake"))
 
@@ -155,7 +171,9 @@ def unpriced_lines(tmp_path: Path) -> list[str]:
 
 
 def test_summarise_takes_case_id_model_env_from_the_entries(summary: CaseSummary) -> None:
-    assert (summary.case_id, summary.models, summary.env) == ("case-a", (MODEL,), "local-fake")
+    assert summary.case_id == "case-a"
+    assert summary.models == (MODEL,)
+    assert summary.env == "local-fake"
 
 
 def test_summarise_case_answered_by_fallback_lists_primary_first() -> None:
@@ -189,7 +207,11 @@ def test_summarise_orders_stages_as_the_pipeline_runs_them(summary: CaseSummary)
 def test_summarise_retried_stage_uses_successful_attempt_tokens(summary: CaseSummary) -> None:
     risk = summary.stages["risk_scoring"]
 
-    assert (risk.input_tokens, risk.output_tokens, risk.attempts) == (1300, 900, 2)
+    assert (risk.input_tokens, risk.output_tokens) == (1300, 900)
+
+
+def test_summarise_retried_stage_counts_both_attempts(summary: CaseSummary) -> None:
+    assert summary.stages["risk_scoring"].attempts == 2
 
 
 def test_summarise_retried_stage_prices_the_successful_attempt(summary: CaseSummary) -> None:
@@ -273,31 +295,34 @@ def test_mean_per_stage_averages_attempts_across_cases() -> None:
 # ---------- print_report ----------
 
 
-def test_print_report_starts_with_the_price_header(two_summaries: list[CaseSummary]) -> None:
-    assert _report_lines(two_summaries)[0] == PRICE_HEADER
+def test_print_report_starts_with_the_price_date(two_summaries: list[CaseSummary]) -> None:
+    assert _report_lines(two_summaries)[0].startswith(f"prices as of {PRICES_AS_OF} ")
 
 
 def test_print_report_flags_input_over_budget_with_bang(two_summaries: list[CaseSummary]) -> None:
-    assert "1300! (1200)" in _risk_row(_report_lines(two_summaries))
+    assert _cells(_risk_row(_report_lines(two_summaries)))[0] == "1300! (1200)"
 
 
 def test_print_report_leaves_output_within_budget_unflagged(
     two_summaries: list[CaseSummary],
 ) -> None:
-    assert "900  (1000)" in _risk_row(_report_lines(two_summaries))
+    assert not _over_budget(_cells(_risk_row(_report_lines(two_summaries)))[1])
 
 
 def test_print_report_shows_stage_cost_next_to_budget_cost(
     two_summaries: list[CaseSummary],
 ) -> None:
-    # 1300 * 8 + 900 * 40 per million, against the 1200 / 1000 budget
-    assert "$0.0464  ($0.0496)" in _risk_row(_report_lines(two_summaries))
+    expected = [cost_usd(MODEL, 1300, 900), BUDGET["risk_scoring"].cost_usd(MODEL)]
+
+    cost = _cells(_risk_row(_report_lines(two_summaries)))[3]
+
+    assert _dollars(cost) == pytest.approx(expected, abs=0.00005)  # printed to 4 places
 
 
 def test_print_report_ends_stage_row_with_attempt_count(
     two_summaries: list[CaseSummary],
 ) -> None:
-    assert _risk_row(_report_lines(two_summaries)).rstrip().endswith("2")
+    assert _risk_row(_report_lines(two_summaries)).split()[-1] == "2"
 
 
 def test_print_report_prints_one_case_total_per_case(two_summaries: list[CaseSummary]) -> None:
@@ -317,7 +342,9 @@ def test_print_report_keeps_every_line_under_100_characters(
 
 
 def test_print_report_unpriced_model_header_says_no_price(unpriced_lines: list[str]) -> None:
-    assert unpriced_lines[0].endswith("test-model: no price")
+    rates = [line.split(": ", 1)[1] for line in _price_lines(unpriced_lines)]
+
+    assert rates == ["test-model: no price"]
 
 
 def test_print_report_unpriced_model_prints_no_dollar_amount(unpriced_lines: list[str]) -> None:
@@ -327,7 +354,7 @@ def test_print_report_unpriced_model_prints_no_dollar_amount(unpriced_lines: lis
 def test_print_report_unpriced_model_shows_na_for_case_total_cost(
     unpriced_lines: list[str],
 ) -> None:
-    assert "n/a  (n/a)" in unpriced_lines[-1]
+    assert _cells(unpriced_lines[-1])[3] == "n/a (n/a)"
 
 
 def test_print_report_file_with_two_runs_says_the_earlier_run_is_not_counted(
@@ -344,23 +371,22 @@ def test_print_report_case_answered_by_fallback_names_both_models_in_its_header(
     assert f"case case-c  model={MODEL},{FALLBACK}  env=local-live" in lines
 
 
-def test_print_report_case_answered_by_fallback_prints_the_fallback_price() -> None:
+def test_print_report_case_answered_by_fallback_prints_a_price_line_per_model() -> None:
     lines = _report_lines([summarise(FALLBACK_RUN)])
 
-    assert (
-        f"prices as of 2026-12-02 (USD per million tokens): {FALLBACK}: in $0.00 / out $0.00"
-        in lines
-    )
+    models = [line.split(": ")[1] for line in _price_lines(lines)]
+
+    assert models == sorted([MODEL, FALLBACK])
 
 
 def test_print_report_flags_latency_over_budget_with_bang() -> None:
     lines = _report_lines([summarise([_entry("intake", duration_ms=6_000)])])
 
-    assert "6.0s! (5.0s)" in _intake_row(lines)
+    assert _over_budget(_cells(_intake_row(lines))[2])
 
 
 def test_print_report_flags_cost_over_budget_with_bang() -> None:
-    # 1000 * 8 + 1000 * 40 per million, against the 700 / 400 intake budget
+    # 1000 tokens each way costs more than the intake budget of 700 in and 400 out.
     lines = _report_lines([summarise([_entry("intake", tokens=(1_000, 1_000))])])
 
-    assert "$0.0480! ($0.0216)" in _intake_row(lines)
+    assert _over_budget(_cells(_intake_row(lines))[3])

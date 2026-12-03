@@ -1,5 +1,7 @@
 import json
 import re
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,7 +9,7 @@ from pathlib import Path
 import pytest
 from conftest import make_trace
 
-from underwriting.tracing import StageTrace, read_trace
+from underwriting.tracing import StageTrace, print_trace, read_trace
 
 ZOE = "Zoë Shah"
 
@@ -17,9 +19,18 @@ def _attempt(trace: StageTrace, text: str) -> None:
         span.output, span.status = text, "ok"
 
 
+def _failed_attempt(trace: StageTrace) -> None:
+    with (
+        pytest.raises(TimeoutError),
+        trace.attempt(model="test-model", prompt_version="v1", input="x", source_ids=[]) as span,
+    ):
+        span.status = "timeout"
+        raise TimeoutError("Request timed out.")
+
+
 def _attempt_taking(trace: StageTrace, seconds: float) -> None:
     with trace.attempt(model="test-model", prompt_version="v1", input="x", source_ids=[]):
-        time.sleep(seconds)
+        time.sleep(seconds)  # allow: real elapsed time is what duration_ms measures
 
 
 def _cut_off_after_one_entry(path: Path) -> None:
@@ -72,3 +83,36 @@ def test_read_trace_partial_last_line_raises_naming_the_file_line(tmp_path: Path
 
     with pytest.raises(ValueError, match=f"{re.escape(str(path))} line 2"):
         read_trace(path)
+
+
+# ---------- print_trace ----------
+
+
+def test_print_trace_failed_attempt_prints_its_error(
+    trace: StageTrace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _failed_attempt(trace)
+
+    print_trace(trace.path)
+
+    assert "error: TimeoutError: Request timed out." in capsys.readouterr().out.splitlines()
+
+
+def test_print_trace_ok_attempt_prints_no_error_line(
+    trace: StageTrace, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _attempt(trace, "x")
+
+    print_trace(trace.path)
+
+    assert "error:" not in capsys.readouterr().out
+
+
+def test_tracing_run_as_a_module_prints_the_named_trace(trace: StageTrace) -> None:
+    # python -m underwriting.tracing <file>, as a user reads a trace from the shell.
+    _attempt(trace, ZOE)
+    command = [sys.executable, "-m", "underwriting.tracing", str(trace.path)]
+
+    shown = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=True)
+
+    assert f"input:\n{ZOE}" in shown.stdout

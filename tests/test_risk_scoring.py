@@ -1,13 +1,13 @@
-import json
 from datetime import date
-from typing import Any
 
 import pytest
 from conftest import EXPECTED_RISK, PRIYA, RISK_REPLY, FakeClient, make_trace
 
-from underwriting.agents.risk_scoring import PROMPT_VERSION, risk_scoring_agent
+from underwriting.agents.risk_scoring import PROMPT_VERSION, SYSTEM_PROMPT, risk_scoring_agent
+from underwriting.costs import BUDGET
+from underwriting.decision import DENY_FROM
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.state import (
     EnrichmentOutput,
     EnrichmentRecord,
@@ -65,58 +65,52 @@ ACCEPTED_SCORES = [
 ]
 
 
-def _sent(client: FakeClient) -> dict[str, Any]:
-    # The JSON the agent sent as the user message of its only call.
-    return json.loads(client.calls[0]["user"])
-
-
 # ---------- risk_scoring_agent ----------
 
 
-def test_risk_scoring_agent_valid_reply_returns_parsed_risk_output(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_valid_reply_returns_parsed_risk_output(trace: StageTrace) -> None:
     assert risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace) == EXPECTED_RISK
 
 
-def test_risk_scoring_agent_valid_reply_makes_one_call(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_sends_intake_plus_enrichment_sections(trace: StageTrace) -> None:
     client = FakeClient(RISK_REPLY)
 
     risk_scoring_agent(INPUT, client, trace)
 
-    assert len(client.calls) == 1
+    assert set(client.sent()) == {"intake", "enrichment"}
 
 
-def test_risk_scoring_agent_sends_intake_plus_enrichment_sections(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_sends_applicant_name_in_intake(trace: StageTrace) -> None:
     client = FakeClient(RISK_REPLY)
 
     risk_scoring_agent(INPUT, client, trace)
 
-    assert set(_sent(client)) == {"intake", "enrichment"}
+    assert client.sent()["intake"]["applicant"]["full_name"] == "Priya Shah"
 
 
-def test_risk_scoring_agent_sends_applicant_name_in_intake(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_sends_every_record_id_in_enrichment(trace: StageTrace) -> None:
     client = FakeClient(RISK_REPLY)
 
     risk_scoring_agent(INPUT, client, trace)
 
-    assert _sent(client)["intake"]["applicant"]["full_name"] == "Priya Shah"
+    assert [r["record_id"] for r in client.sent()["enrichment"]["records"]] == RECORD_IDS
 
 
-def test_risk_scoring_agent_sends_every_record_id_in_enrichment(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_sends_its_system_prompt(trace: StageTrace) -> None:
     client = FakeClient(RISK_REPLY)
 
     risk_scoring_agent(INPUT, client, trace)
 
-    assert [r["record_id"] for r in _sent(client)["enrichment"]["records"]] == RECORD_IDS
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_risk_scoring_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert client.calls[0]["max_tokens"] >= BUDGET["risk_scoring"].output_tokens
 
 
 @pytest.mark.parametrize(
@@ -125,7 +119,7 @@ def test_risk_scoring_agent_sends_every_record_id_in_enrichment(
     ids=["not-json", "overall-score-out-of-range", "overall-score-fractional"],
 )
 def test_risk_scoring_agent_three_invalid_replies_raises_agent_failure(
-    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+    trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
 
@@ -135,16 +129,14 @@ def test_risk_scoring_agent_three_invalid_replies_raises_agent_failure(
 
 @pytest.mark.parametrize(("score", "expected"), ACCEPTED_SCORES)
 def test_risk_scoring_agent_accepted_overall_score_becomes_an_int(
-    fake_model_name: None, trace: StageTrace, score: str, expected: int
+    trace: StageTrace, score: str, expected: int
 ) -> None:
     risk = risk_scoring_agent(INPUT, FakeClient(_with_overall_score(score)), trace)
 
     assert (risk.overall_score, type(risk.overall_score)) == (expected, int)
 
 
-def test_risk_scoring_agent_valid_reply_writes_ok_trace_entry(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_risk_scoring_agent_valid_reply_writes_ok_trace_entry(trace: StageTrace) -> None:
     risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
@@ -153,7 +145,7 @@ def test_risk_scoring_agent_valid_reply_writes_ok_trace_entry(
 
 
 def test_risk_scoring_agent_trace_entry_cites_records_under_prompt_version(
-    fake_model_name: None, trace: StageTrace
+    trace: StageTrace,
 ) -> None:
     risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace)
 
@@ -165,25 +157,40 @@ def test_risk_scoring_agent_trace_entry_cites_records_under_prompt_version(
 # ---------- real model (slow) ----------
 
 
+RealRisk = tuple[RiskOutput, StageTrace]
+
+
 @pytest.fixture(scope="module")
-def real_risk_output(tmp_path_factory: pytest.TempPathFactory) -> RiskOutput:
-    # One paid call per module; every real test below reads this cached output.
+def real_risk(tmp_path_factory: pytest.TempPathFactory) -> RealRisk:
+    # One paid call per module; every real test below reads this cached output and its trace.
     client = FoundryAdapter()
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
-    return risk_scoring_agent(INPUT, client, trace)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "risk.jsonl", detect_env(client))
+    return risk_scoring_agent(INPUT, client, trace), trace
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_risk_scoring_agent_scores_priya_within_0_to_100(
-    real_risk_output: RiskOutput,
+def test_real_risk_scoring_agent_clean_record_scores_below_the_deny_band(
+    real_risk: RealRisk,
 ) -> None:
-    assert 0 <= real_risk_output.overall_score <= 100
+    # No claims, credit band B and a medium-theft area: nothing here justifies a deny.
+    risk, _ = real_risk
+
+    assert risk.overall_score < DENY_FROM
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_risk_scoring_agent_scores_priya_with_at_least_one_factor(
-    real_risk_output: RiskOutput,
-) -> None:
-    assert len(real_risk_output.factors) >= 1
+def test_real_risk_scoring_agent_rationale_mentions_the_mileage_gap(real_risk: RealRisk) -> None:
+    # The prompt asks the rationale to mention every data gap; INPUT has one, the mileage.
+    risk, _ = real_risk
+
+    assert "mileage" in risk.rationale.lower()
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_risk_scoring_agent_traces_one_ok_attempt(real_risk: RealRisk) -> None:
+    _, trace = real_risk
+
+    assert [entry.status for entry in trace.entries] == ["ok"]

@@ -8,9 +8,11 @@ from underwriting.agents.enrichment import lookup_records
 from underwriting.agents.intake import intake_agent
 from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
+from underwriting.llm import detect_env
 from underwriting.pipeline import run_case
 from underwriting.state import (
     INTAKE_FIELDS,
+    STAGES,
     Applicant,
     CaseRecord,
     IntakeInput,
@@ -46,6 +48,12 @@ def _intake_for(case_id: str) -> IntakeOutput:
         policy=PolicyRequest(),
         missing_fields=[name for name in INTAKE_FIELDS if name not in GIVEN],
     )
+
+
+def _score(record: CaseRecord) -> int:
+    if record.risk is None:
+        raise ValueError(f"{record.case_id} has no risk score: {record.escalation}")
+    return record.risk.overall_score
 
 
 def _run_real(case_id: str, client: FoundryAdapter, root: Path) -> RealRun:
@@ -117,7 +125,7 @@ def real_runs(
 @pytest.fixture(scope="module")
 def real_borderline_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
     client = FoundryAdapter()
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl", detect_env(client))
     application = load_cases()["borderline"].application
     return intake_agent(IntakeInput(raw_application=application), client, trace)
 
@@ -130,16 +138,26 @@ def test_real_run_case_reaches_the_expected_decision(
 ) -> None:
     record, _ = real_runs[case_id]
 
-    assert record.decision == EXPECTED[case_id]
+    assert record.decision == load_cases()[case_id].expected_decision
 
 
 @pytest.mark.slow
 @pytest.mark.eval
 @pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
-def test_real_run_case_four_stages_all_ok(real_runs: dict[str, RealRun], case_id: str) -> None:
-    _, entries = real_runs[case_id]
+def test_real_run_case_every_stage_ends_ok(real_runs: dict[str, RealRun], case_id: str) -> None:
+    # A transient timeout that a retry recovers is fine; a stage that never answered is not.
+    record, _ = real_runs[case_id]
 
-    assert [entry.status for entry in entries] == ["ok"] * 4
+    assert record.stage_status == dict.fromkeys(STAGES, "ok")
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_run_case_low_risk_scores_below_high_risk(real_runs: dict[str, RealRun]) -> None:
+    low, _ = real_runs["low-risk"]
+    high, _ = real_runs["high-risk"]
+
+    assert _score(low) < _score(high)
 
 
 @pytest.mark.slow

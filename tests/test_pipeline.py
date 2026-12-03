@@ -1,4 +1,3 @@
-import json
 import os
 import re
 from contextlib import suppress
@@ -15,14 +14,17 @@ from conftest import (
     PRIYA_RECORD_IDS,
     REPLIES,
     FakeClient,
+    Outcome,
+    event_names,
     named,
     read_case,
     read_entries,
     run_pipeline,
 )
 from pydantic import ValidationError
-from structlog.typing import EventDict
 
+from underwriting.agents import enrichment, intake, recommendation, risk_scoring
+from underwriting.costs import cost_usd
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
 from underwriting.tracing import print_trace
@@ -54,28 +56,28 @@ STAGE_TRACE = [
         "agent": "intake_agent",
         "input_source": ["raw_application"],
         "state_writes": "intake",
-        "prompt_version": "intake-v1",
+        "prompt_version": intake.PROMPT_VERSION,
     },
     {
         "step": "enrichment",
         "agent": "enrichment_agent",
         "input_source": ["intake"],
         "state_writes": "enrichment",
-        "prompt_version": "enrichment-v1",
+        "prompt_version": enrichment.PROMPT_VERSION,
     },
     {
         "step": "risk_scoring",
         "agent": "risk_scoring_agent",
         "input_source": ["intake", "enrichment"],
         "state_writes": "risk_scoring",
-        "prompt_version": "risk-scoring-v1",
+        "prompt_version": risk_scoring.PROMPT_VERSION,
     },
     {
         "step": "recommendation",
         "agent": "recommendation_agent",
         "input_source": ["intake", "enrichment.findings", "risk"],
         "state_writes": "recommendation",
-        "prompt_version": "recommendation-v1",
+        "prompt_version": recommendation.PROMPT_VERSION,
     },
 ]
 
@@ -83,7 +85,9 @@ STAGE_TRACE = [
 FINDING_SOURCES = ["claims-001", "loc-SW1A"]
 
 # Every fake reply bills 100 input and 40 output tokens; four stages make 560.
-PER_CALL_COST = 100 * 8 / 1e6 + 40 * 40 / 1e6  # claude-fable-5-2: $8 / $40 per million tokens
+PRICED_MODEL = "claude-fable-5-2"
+PER_CALL_COST = cost_usd(PRICED_MODEL, 100, 40)
+CASE_COST = cost_usd(PRICED_MODEL, 4 * 100, 4 * 40)
 
 # COMPLETE_REPLIES with the score, the recommendation, or both changed.
 HIGH_SCORE = COMPLETE_REPLIES[2].replace('"overall_score": 25', '"overall_score": 80')
@@ -95,13 +99,6 @@ DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 # Priya's application under a name outside ASCII, to catch a platform-default encoding.
 ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
 ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
-
-Outcome = tuple[CaseRecord, list[EventDict]]
-
-
-@pytest.fixture(autouse=True)
-def _fake_model(fake_model_name: None) -> None:
-    pass
 
 
 @pytest.fixture
@@ -118,17 +115,13 @@ def outcome(tmp_path: Path, client: FakeClient, backoff_waits: list[float]) -> O
 def priced_outcome(
     tmp_path: Path, client: FakeClient, backoff_waits: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> Outcome:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("UNDERWRITING_MODEL", PRICED_MODEL)
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
 def _run_escaping_case(tmp_path: Path, client: FakeClient) -> None:
     # Joined to cases_dir as it stands, this id would put the file one folder up.
     run_case("../escaped", APPLICATION, client, cases_dir=tmp_path / "cases", traces_dir=tmp_path)
-
-
-def _sent(client: FakeClient, call: int) -> Any:
-    return json.loads(client.calls[call]["user"])
 
 
 # ---------- run_case: trace ----------
@@ -270,8 +263,10 @@ def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
 
 
 def test_run_case_path_like_case_id_raises(tmp_path: Path, client: FakeClient) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         _run_escaping_case(tmp_path, client)
+
+    assert [error["loc"] for error in raised.value.errors()] == [("case_id",)]
 
 
 def test_run_case_path_like_case_id_writes_nothing(tmp_path: Path, client: FakeClient) -> None:
@@ -386,7 +381,7 @@ def test_run_case_sends_enrichment_the_saved_intake(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 1)["intake"] == saved["intake"]  # the agent adds the records it looked up
+    assert client.sent(1)["intake"] == saved["intake"]  # the agent adds the records it looked up
 
 
 def test_run_case_sends_risk_scoring_the_saved_intake_plus_enrichment(
@@ -394,7 +389,7 @@ def test_run_case_sends_risk_scoring_the_saved_intake_plus_enrichment(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 2) == {"intake": saved["intake"], "enrichment": saved["enrichment"]}
+    assert client.sent(2) == {"intake": saved["intake"], "enrichment": saved["enrichment"]}
 
 
 def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
@@ -402,11 +397,18 @@ def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 3) == {
+    assert client.sent(3) == {
         "intake": saved["intake"],
         "findings": saved["enrichment"]["findings"],
         "risk": saved["risk"],
     }
+
+
+def test_run_case_gives_every_stage_a_different_system_prompt(
+    outcome: Outcome, client: FakeClient
+) -> None:
+    # scripts/run_case.py --inject-timeout tells one agent's calls apart by this alone.
+    assert len({call["system"] for call in client.calls}) == len(STAGES)
 
 
 # ---------- run_case: logs ----------
@@ -415,7 +417,7 @@ def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
 def test_run_case_logs_events_in_pipeline_order(outcome: Outcome) -> None:
     _, events = outcome
 
-    assert [event["event"] for event in events] == EVENTS
+    assert event_names(events, EVENTS) == EVENTS
 
 
 def test_run_case_binds_case_id_trace_id_on_every_event(outcome: Outcome) -> None:
@@ -474,16 +476,16 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
 ) -> None:
     _, events = priced_outcome
 
-    assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(4 * PER_CALL_COST)
+    assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(CASE_COST)
 
 
 # ---------- run_case: unpriced model ----------
 
 
 @pytest.fixture
-def live_client(client: FakeClient) -> FakeClient:
-    client.live = True  # traced as local-live, as FoundryAdapter is
-    return client
+def live_client() -> FakeClient:
+    # Traced as local-live, as FoundryAdapter is.
+    return FakeClient(*REPLIES, input_tokens=100, output_tokens=40, live=True)
 
 
 def test_run_case_live_unpriced_model_warns_once_naming_it(
@@ -500,7 +502,7 @@ def test_run_case_live_priced_model_does_not_warn(
     backoff_waits: list[float],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("UNDERWRITING_MODEL", PRICED_MODEL)
 
     _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
 

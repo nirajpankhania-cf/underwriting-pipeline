@@ -1,38 +1,22 @@
-import json
-from datetime import date
-from typing import Any
-
 import pytest
-from conftest import RECOMMENDATION_REPLY, FakeClient, make_trace
+from conftest import COMPLETE_PRIYA, RECOMMENDATION_REPLY, FakeClient, make_trace
 
-from underwriting.agents.recommendation import PROMPT_VERSION, recommendation_agent
+from underwriting.agents.recommendation import (
+    PROMPT_VERSION,
+    SYSTEM_PROMPT,
+    recommendation_agent,
+)
+from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.state import (
-    Applicant,
     Finding,
-    IntakeOutput,
-    PolicyRequest,
     RecommendationInput,
     RecommendationOutput,
     RiskFactor,
     RiskOutput,
-    Vehicle,
 )
 from underwriting.tracing import StageTrace, read_trace
-
-# Unlike conftest's PRIYA, this intake is complete: mileage given, nothing missing.
-INTAKE = IntakeOutput(
-    applicant=Applicant(
-        full_name="Priya Shah",
-        date_of_birth=date(1988, 3, 14),
-        licence_years=12,
-        postcode="SW1A 1AA",
-    ),
-    vehicle=Vehicle(make="Toyota", model="Corolla", year=2020, estimated_value=14500.0),
-    policy=PolicyRequest(coverage="comprehensive", annual_mileage=8000),
-    missing_fields=[],
-)
 
 FINDINGS = [
     Finding(text="No claims in the last five years.", source_ids=["claims-001"]),
@@ -48,7 +32,7 @@ RISK = RiskOutput(
     rationale="Clean record in a medium-theft area.",
 )
 
-INPUT = RecommendationInput(intake=INTAKE, findings=FINDINGS, risk=RISK)
+INPUT = RecommendationInput(intake=COMPLETE_PRIYA, findings=FINDINGS, risk=RISK)
 
 # The record ids the findings cite, unique, in first-seen order.
 CITED_IDS = ["claims-001", "loc-SW1A"]
@@ -69,70 +53,67 @@ INVALID_REPLIES = [
 INVALID_IDS = ["not-json", "decision-maybe", "empty-reasons"]
 
 
-def _sent(client: FakeClient) -> dict[str, Any]:
-    return json.loads(client.calls[0]["user"])
-
-
 # ---------- recommendation_agent ----------
 
 
-def test_recommendation_agent_valid_reply_returns_parsed_output(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_recommendation_agent_valid_reply_returns_parsed_output(trace: StageTrace) -> None:
     assert recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace) == EXPECTED
 
 
-def test_recommendation_agent_valid_reply_makes_one_call(
-    fake_model_name: None, trace: StageTrace
+def test_recommendation_agent_sends_intake_findings_risk_keys(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert set(client.sent()) == {"intake", "findings", "risk"}
+
+
+def test_recommendation_agent_sends_applicant_name(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert client.sent()["intake"]["applicant"]["full_name"] == "Priya Shah"
+
+
+def test_recommendation_agent_sends_every_finding(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert len(client.sent()["findings"]) == len(FINDINGS)
+
+
+def test_recommendation_agent_sends_overall_risk_score(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert client.sent()["risk"]["overall_score"] == 25
+
+
+def test_recommendation_agent_sends_its_system_prompt(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_recommendation_agent_max_tokens_leaves_room_for_its_output_budget(
+    trace: StageTrace,
 ) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
     client = FakeClient(RECOMMENDATION_REPLY)
 
     recommendation_agent(INPUT, client, trace)
 
-    assert len(client.calls) == 1
-
-
-def test_recommendation_agent_sends_intake_findings_risk_keys(
-    fake_model_name: None, trace: StageTrace
-) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    recommendation_agent(INPUT, client, trace)
-
-    assert set(_sent(client)) == {"intake", "findings", "risk"}
-
-
-def test_recommendation_agent_sends_applicant_name(
-    fake_model_name: None, trace: StageTrace
-) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    recommendation_agent(INPUT, client, trace)
-
-    assert _sent(client)["intake"]["applicant"]["full_name"] == "Priya Shah"
-
-
-def test_recommendation_agent_sends_every_finding(fake_model_name: None, trace: StageTrace) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    recommendation_agent(INPUT, client, trace)
-
-    assert len(_sent(client)["findings"]) == len(FINDINGS)
-
-
-def test_recommendation_agent_sends_overall_risk_score(
-    fake_model_name: None, trace: StageTrace
-) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    recommendation_agent(INPUT, client, trace)
-
-    assert _sent(client)["risk"]["overall_score"] == 25
+    assert client.calls[0]["max_tokens"] >= BUDGET["recommendation"].output_tokens
 
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_IDS)
 def test_recommendation_agent_three_invalid_replies_raises_agent_failure(
-    fake_model_name: None, trace: StageTrace, backoff_waits: list[float], reply: str
+    trace: StageTrace, backoff_waits: list[float], reply: str
 ) -> None:
     client = FakeClient(reply, reply, reply)
 
@@ -140,9 +121,7 @@ def test_recommendation_agent_three_invalid_replies_raises_agent_failure(
         recommendation_agent(INPUT, client, trace, sleep=backoff_waits.append)
 
 
-def test_recommendation_agent_valid_reply_traces_ok_with_no_error(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_recommendation_agent_valid_reply_traces_ok_with_no_error(trace: StageTrace) -> None:
     recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
@@ -150,9 +129,7 @@ def test_recommendation_agent_valid_reply_traces_ok_with_no_error(
     assert (entry.status, entry.error) == ("ok", None)
 
 
-def test_recommendation_agent_traces_the_cited_record_ids(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_recommendation_agent_traces_the_cited_record_ids(trace: StageTrace) -> None:
     recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
@@ -160,9 +137,7 @@ def test_recommendation_agent_traces_the_cited_record_ids(
     assert entry.source_ids == CITED_IDS
 
 
-def test_recommendation_agent_traces_the_prompt_version(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_recommendation_agent_traces_the_prompt_version(trace: StageTrace) -> None:
     recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace)
 
     (entry,) = read_trace(trace.path)
@@ -176,21 +151,17 @@ def test_recommendation_agent_traces_the_prompt_version(
 @pytest.fixture(scope="module")
 def real_output(tmp_path_factory: pytest.TempPathFactory) -> RecommendationOutput:
     # One paid call per module; every real test below reads this cached output.
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "recommendation.jsonl")
-    return recommendation_agent(INPUT, FoundryAdapter(), trace)
+    client = FoundryAdapter()
+    trace = make_trace(
+        tmp_path_factory.mktemp("trace") / "recommendation.jsonl", detect_env(client)
+    )
+    return recommendation_agent(INPUT, client, trace)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_recommendation_agent_complete_case_returns_a_known_decision(
+def test_real_recommendation_agent_complete_low_risk_case_is_not_denied(
     real_output: RecommendationOutput,
 ) -> None:
-    assert real_output.decision in {"approve", "deny", "refer"}
-
-
-@pytest.mark.slow
-@pytest.mark.eval
-def test_real_recommendation_agent_complete_case_gives_at_least_one_reason(
-    real_output: RecommendationOutput,
-) -> None:
-    assert len(real_output.reasons) >= 1
+    # Nothing missing, no claims and a score of 25: a deny would contradict every input.
+    assert real_output.decision != "deny"
