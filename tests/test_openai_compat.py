@@ -90,6 +90,16 @@ def test_openai_compat_adapter_built_without_its_model_name_raises_naming_the_va
         _adapter(_refuse)
 
 
+def test_openai_compat_adapter_default_sdk_never_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fake credentials: building the client makes no request.
+    monkeypatch.setenv("FALLBACK_BASE_URL", "https://fake.invalid")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fake")
+
+    assert OpenAICompatAdapter().sdk.max_retries == 0
+
+
 # ---------- OpenAICompatAdapter.complete ----------
 
 
@@ -110,6 +120,20 @@ def test_openai_compat_adapter_finish_reason_maps_to_the_port_stop_reason(
     adapter = _adapter(_reply(_with_choice(finish_reason=finish_reason)))
 
     assert _complete(adapter).stop_reason == stop_reason
+
+
+def test_openai_compat_adapter_reply_without_content_returns_empty_text() -> None:
+    adapter = _adapter(_reply(_with_choice(message={"role": "assistant", "content": None})))
+
+    assert _complete(adapter).text == ""
+
+
+def test_openai_compat_adapter_reply_without_usage_counts_zero_tokens() -> None:
+    adapter = _adapter(_reply(REPLY | {"usage": None}))
+
+    completion = _complete(adapter)
+
+    assert (completion.input_tokens, completion.output_tokens) == (0, 0)
 
 
 def test_openai_compat_adapter_sends_the_system_prompt_as_the_first_message() -> None:

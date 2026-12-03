@@ -61,6 +61,17 @@ FENCED = [
 ]
 FENCED_TWICE = f"```json\n```json\n{GOOD}\n```\n```"
 
+# Three failed attempts, each of a different kind.
+MIXED_FAILURES = (timeout(), connection_error(), "not json")
+
+# Replies that are valid JSON but not an object, so they cannot fit any output model.
+NOT_OBJECTS = [
+    pytest.param("[1, 2]", id="list"),
+    pytest.param('"approve"', id="string"),
+    pytest.param("7", id="number"),
+    pytest.param("null", id="null"),
+]
+
 CUT_SHORT = [
     pytest.param(TRUNCATED, "InvalidOutput: reply truncated at max_tokens", id="max_tokens"),
     pytest.param(REFUSED, "InvalidOutput: model refused", id="refusal"),
@@ -310,6 +321,61 @@ def test_call_llm_connection_error_then_good_reply_traces_error_then_ok(
     traced = [(entry.status, entry.error) for entry in read_trace(trace.path)]
 
     assert traced == [("error", "ModelUnavailable: Connection error."), ("ok", None)]
+
+
+def test_call_llm_two_failures_then_good_reply_returns_parsed_output(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(timeout(), connection_error(), GOOD)
+
+    assert _ask(client, trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_two_failures_then_good_reply_traces_ok_on_attempt_three(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(timeout(), connection_error(), GOOD), trace, backoff_waits.append)
+
+    assert [(e.attempt, e.status) for e in read_trace(trace.path)] == [
+        (1, "timeout"), (2, "error"), (3, "ok"),
+    ]  # fmt: skip
+
+
+def test_call_llm_mixed_failures_raise_agent_failure_naming_the_last(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient(*MIXED_FAILURES), trace, backoff_waits.append)
+
+    assert raised.value.attempts == 3
+    assert raised.value.error.startswith("InvalidOutput: ")
+
+
+def test_call_llm_mixed_failures_trace_each_attempt_with_its_own_status(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(*MIXED_FAILURES), trace, backoff_waits.append)
+
+    assert _statuses(trace) == ["timeout", "error", "invalid_output"]
+
+
+@pytest.mark.parametrize("reply", NOT_OBJECTS)
+def test_call_llm_json_that_is_not_an_object_fails_the_gate(
+    trace: StageTrace, backoff_waits: list[float], reply: str
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(reply, reply, reply), trace, backoff_waits.append)
+
+
+def test_call_llm_json_that_is_not_an_object_reports_the_output_model(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    # The error has no field path to name, so it names the model the reply had to fit.
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient("[1]", "[1]", "[1]"), trace, backoff_waits.append)
+
+    assert raised.value.error.startswith("InvalidOutput: Answer: ")
 
 
 def test_call_llm_three_timeouts_raises_agent_failure_naming_the_timeout(

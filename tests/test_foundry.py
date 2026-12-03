@@ -96,6 +96,15 @@ def test_foundry_adapter_built_without_its_model_name_raises_naming_the_variable
         _adapter(_refuse)
 
 
+def test_foundry_adapter_default_sdk_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fake credentials: building the client makes no request.
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "fake")
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_BASE_URL", "https://fake.invalid")
+    monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)
+
+    assert FoundryAdapter().sdk.max_retries == 0
+
+
 # ---------- FoundryAdapter.complete ----------
 
 
@@ -103,6 +112,13 @@ def test_foundry_adapter_reply_returns_joined_text_with_tokens_plus_model() -> N
     expected = Completion("Underwriting", 11, 5, "test-model", stop_reason="end_turn")
 
     assert _complete(_adapter(_answer([]))) == expected
+
+
+def test_foundry_adapter_reply_with_a_thinking_block_returns_only_the_text() -> None:
+    thinking = {"type": "thinking", "thinking": "Weighing the score.", "signature": "sig"}
+    content = [thinking, {"type": "text", "text": "Underwriting"}]
+
+    assert _complete(_adapter(_reply(REPLY | {"content": content}))).text == "Underwriting"
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"], ids=str)
