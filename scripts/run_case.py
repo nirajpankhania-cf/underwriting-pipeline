@@ -33,14 +33,6 @@ SYSTEM_PROMPTS: dict[Stage, str] = {
 }
 
 
-# What FoundryAdapter raises on a real timeout, so an injected one reads the same in the trace.
-TIMEOUT_MESSAGE = (
-    "Request timed out or interrupted. This could be due to a network timeout, dropped"
-    " connection, or request cancellation. See"
-    " https://docs.anthropic.com/en/api/errors#long-requests for more details."
-)
-
-
 @dataclass(frozen=True)
 class TimeoutInjector:
     """Wraps a model client: one agent's calls time out, the rest go through."""
@@ -58,7 +50,7 @@ class TimeoutInjector:
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         if system == self.system:
-            raise ModelTimeout(TIMEOUT_MESSAGE)
+            raise ModelTimeout("Request timed out (injected by --inject-timeout).")
         return self.inner.complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
 
 
