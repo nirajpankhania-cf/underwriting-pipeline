@@ -3,8 +3,9 @@
 The order is intake, enrichment, risk scoring, then recommendation. After the last stage the
 orchestrator alone writes the decision: the recommendation, unless a code rule in decision.py
 moves it to refer. It then completes the case.
-If a stage fails after its retries, the orchestrator refers the case to a human and runs nothing
-further: no score is invented and the recommendation agent is never called.
+If a stage fails after its retries, or raises anything else, the orchestrator refers the case to
+a human and runs nothing further: no score is invented and the recommendation agent is never
+called. The one error it lets through is a case record that cannot be saved.
 
 Only this module reads or writes the record. Each stage gets a typed input holding
 just the sections it may read, and its output is written to its own section once.
@@ -158,6 +159,13 @@ def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> I
         except AgentFailure as exc:
             _escalate(record, stage, exc, run.cases_dir)
             raise
+        except Exception as exc:
+            # Rule 9, never crash: a bug, a bad fixture or a full disk is referred like any
+            # other failure. Only the error's type is kept; its message can quote applicant data.
+            log.error("stage_crashed", error=type(exc).__name__)
+            crash = AgentFailure(len(trace.entries), f"unexpected {type(exc).__name__}")
+            _escalate(record, stage, crash, run.cases_dir)
+            raise crash from exc
         record.stage_status[stage] = "ok"
         if any(entry.attempt > MAX_ATTEMPTS for entry in trace.entries):
             record.fallback_stages.append(stage)  # the primary failed and the fallback answered
