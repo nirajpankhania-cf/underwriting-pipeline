@@ -26,7 +26,7 @@ A queue, an event log, a blackboard, and passing outputs as files by reference e
 | enrichment | `intake` | `enrichment`: looked-up data, relevant findings, data gaps |
 | risk scoring | `intake`, `enrichment` | `risk`: factor scores, overall score 0 to 100, rationale |
 | recommendation | `intake`, `enrichment.findings`, `risk` | `recommendation`: decision, reasons, conditions |
-| orchestrator | all | `status`, `stage_status`, `decision`, `escalation`, `fallback_stages` |
+| orchestrator | all | `status`, `stage_status`, `decision`, `decision_overrides`, `escalation`, `fallback_stages` |
 
 ## What happens to the record on failure
 
@@ -36,7 +36,17 @@ The final `decision` belongs to the orchestrator. On success it copies the recom
 
 **Revision, 3 December 2026 (fallback model).** A failed stage can now get a second model before it escalates. The fallback sits between retry and escalate. With `UNDERWRITING_FALLBACK=1`, when the primary's third attempt fails, `call_llm` logs `llm_fallback` and gives the fallback model three attempts of its own, numbered 4 to 6 in the trace, with the same 1 s and 2 s backoff and no wait before attempt 4, since the fallback is a different host. Only when all six fail does the orchestrator escalate, and the escalation then records 6 attempts and the fallback's last error. Every trace entry names the model that made that attempt. When the fallback answers, the orchestrator adds the stage to `fallback_stages` on the record, so a reviewer sees which sections came from the second model without opening the trace; the next stage starts on the primary again. The fallback is Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b:free`) on OpenRouter's free tier, reached through `OpenAICompatAdapter` in `src/underwriting/openai_compat.py` and priced at $0; any OpenAI-compatible host, a local Ollama included, works by changing `FALLBACK_BASE_URL`, `FALLBACK_API_KEY` and `FALLBACK_MODEL`. With the flag unset nothing changes: the fallback client is never built, traces are as before, and `fallback_stages` stays empty, so `schema_version` stays 1.
 
-Missing required fields are not a failure. Intake records them in `missing_fields` and the chain continues, so the incomplete mock case exercises every agent. A code-level rule in the recommendation stage refers the case when required fields are missing.
+Missing required fields are not a failure. Intake records them in `missing_fields` and the chain continues, so the incomplete mock case exercises every agent. A code rule then refers the case (see the next revision).
+
+**Revision, 3 December 2026 (decision rules in code).** An audit found that nothing in code linked the risk score to the decision. A model reply of approve on a score of 80 completed as approve, and the one code rule there was, for missing fields, read a list the intake model wrote. The recommendation agent's answer is now a recommendation, and `src/underwriting/decision.py` decides whether it may stand:
+
+| Recommended | Stands only when | Otherwise |
+|---|---|---|
+| approve | score under 40, no missing fields, no data gaps, no stage answered by the fallback model | refer |
+| deny | score of at least 60, no missing fields | refer |
+| refer | always | |
+
+The rules only ever move a decision to refer. They can never produce approve or deny, so a wrong or steered model answer cannot approve a risky case on its own. The thresholds 40 and 60 are named constants; the three mock cases score 21, 80 and 55 and keep their expected decisions. When a rule fires, the orchestrator writes refer to `decision` and the reasons to `decision_overrides`, and the `recommendation` section keeps what the model said, so a reviewer sees both. The intake gate now rejects a reply whose `missing_fields` differs from the fields that are null, so the rule reads a checked list. The record's own guardrails are stricter (approve or deny needs a completed case with all four sections and every stage ok) and they run on every save, because assigning to a field does not run them. `decision_overrides` defaults to empty, so older case files still load and `schema_version` stays 1.
 
 ## Budget
 

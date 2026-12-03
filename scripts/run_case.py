@@ -90,6 +90,8 @@ def main() -> None:
     )
     print_trace(trace_path)
     print(f"status={record.status} decision={record.decision} expected={case.expected_decision}")
+    if record.decision_overrides:
+        print(f"decision_overrides={record.decision_overrides}")
     if record.fallback_stages:
         print(f"fallback_stages={record.fallback_stages}")
     if record.escalation is not None:
