@@ -2,7 +2,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from conftest import COMPLETE_REPLIES, ROOT, FakeClient, load_script
+from conftest import COMPLETE_REPLIES, FALLBACK_TEST_MODEL, ROOT, FakeClient, load_script
 
 RUN_CASE = load_script("run_case")
 COST_REPORT = load_script("cost_report")
@@ -99,6 +99,27 @@ def test_run_case_script_bad_arguments_exit_with_a_usage_error(
         _run_case(tmp_path, *args, primary=FakeClient())
 
     assert exited.value.code == 2
+
+
+def test_run_case_script_fallback_unset_first_line_says_fallback_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run_case(tmp_path, "--case", "low-risk", primary=FakeClient(*COMPLETE_REPLIES))
+
+    assert capsys.readouterr().out.splitlines()[0] == "fallback: off"
+
+
+def test_run_case_script_fallback_on_first_line_names_the_fallback_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The primary answers every stage, so the fallback client is built but never called.
+    monkeypatch.setenv("UNDERWRITING_FALLBACK", "1")
+    monkeypatch.setenv("FALLBACK_BASE_URL", "https://fallback.invalid/v1")
+    monkeypatch.setenv("FALLBACK_API_KEY", "fake")
+
+    _run_case(tmp_path, "--case", "low-risk", primary=FakeClient(*COMPLETE_REPLIES))
+
+    assert capsys.readouterr().out.splitlines()[0] == f"fallback: on ({FALLBACK_TEST_MODEL})"
 
 
 def test_run_case_script_bad_fallback_flag_stops_naming_the_variable(
