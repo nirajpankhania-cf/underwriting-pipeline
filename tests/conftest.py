@@ -10,6 +10,7 @@ these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
 text or exception, is used once in order, and every complete() call is recorded in `calls`.
+Its model is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
 timeout() and connection_error() build the port's two failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
@@ -146,17 +147,22 @@ class FakeClient:
     live = False
 
     def __init__(
-        self, *replies: str | Exception, input_tokens: int = 10, output_tokens: int = 20
+        self,
+        *replies: str | Exception,
+        input_tokens: int = 10,
+        output_tokens: int = 20,
+        model: str | None = None,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.replies = list(replies)
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        self.model_name = model
 
     @property
     def model(self) -> str:
         # Read when asked, as FoundryAdapter does: a test may set it after building the client.
-        return os.environ["UNDERWRITING_MODEL"]
+        return self.model_name or os.environ["UNDERWRITING_MODEL"]
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         self.calls.append(
