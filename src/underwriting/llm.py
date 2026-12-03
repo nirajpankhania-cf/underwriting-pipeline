@@ -27,7 +27,7 @@ class ModelTimeout(Exception):
 
 
 class ModelUnavailable(Exception):
-    """The connection to the model failed."""
+    """The model could not be reached, or answered with an error status."""
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,7 @@ def call_llm(
 ) -> LLMResult[T]:
     """Call the model up to MAX_ATTEMPTS times with backoff and return its parsed output.
 
-    A timeout, a connection error, or a reply that fails validation is a failed attempt.
+    A timeout, an unavailable model, or a reply that fails validation is a failed attempt.
     When the last attempt fails too, raises AgentFailure.
     """
     model = client.model
