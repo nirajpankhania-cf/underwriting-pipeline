@@ -477,6 +477,36 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
     assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(4 * PER_CALL_COST)
 
 
+# ---------- run_case: unpriced model ----------
+
+
+@pytest.fixture
+def live_client(client: FakeClient) -> FakeClient:
+    client.live = True  # traced as local-live, as FoundryAdapter is
+    return client
+
+
+def test_run_case_live_unpriced_model_warns_once_naming_it(
+    tmp_path: Path, live_client: FakeClient, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
+
+    assert [event["models"] for event in named(events, "model_unpriced")] == [["test-model"]]
+
+
+def test_run_case_live_priced_model_does_not_warn(
+    tmp_path: Path,
+    live_client: FakeClient,
+    backoff_waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+
+    _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
+
+    assert named(events, "model_unpriced") == []
+
+
 # ---------- print_trace ----------
 
 

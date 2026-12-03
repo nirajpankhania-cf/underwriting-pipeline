@@ -105,6 +105,7 @@ def run_case(
                 total_tokens=sum(trace.tokens_used() for trace in run.traces),
                 total_cost_usd=_total_cost(run.traces),
             )
+        _warn_unpriced(run)
     return record
 
 
@@ -211,6 +212,13 @@ def _written(section: T | None) -> T:
     if section is None:
         raise RuntimeError("upstream section has not been written")
     return section
+
+
+def _warn_unpriced(run: Run) -> None:
+    """A live model missing from costs.py leaves cost_usd null in the trace. Say so once."""
+    models = sorted({e.model for t in run.traces for e in t.entries if e.cost_usd is None})
+    if run.env == "local-live" and models:
+        log.warning("model_unpriced", models=models)
 
 
 def _total_cost(traces: list[StageTrace]) -> float | None:
