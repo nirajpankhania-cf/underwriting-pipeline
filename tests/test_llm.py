@@ -3,6 +3,8 @@ from conftest import FakeClient, connection_error, rejected, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
 from underwriting.llm import (
+    BACKOFF_SECONDS,
+    MAX_ATTEMPTS,
     AgentFailure,
     Completion,
     ModelUnavailable,
@@ -487,6 +489,13 @@ def test_call_llm_without_model_name_writes_no_trace(
         _ask(FakeClient("{}"), trace, backoff_waits.append)
 
     assert not trace.path.exists()
+
+
+# ---------- retry settings ----------
+
+
+def test_backoff_seconds_holds_one_wait_per_gap_between_attempts() -> None:
+    assert len(BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
 
 
 # ---------- detect_env ----------

@@ -332,14 +332,25 @@ def test_with_fallback_flag_unset_returns_the_primary_without_building_the_fallb
     assert with_fallback(primary, _never_built) is primary
 
 
-@pytest.mark.parametrize("value", ["", "0", "true"], ids=["empty", "zero", "true"])
-def test_with_fallback_flag_not_one_returns_the_primary(
+@pytest.mark.parametrize("value", ["", "0"], ids=["empty", "zero"])
+def test_with_fallback_flag_off_returns_the_primary(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("UNDERWRITING_FALLBACK", value)
     primary = FakeClient()
 
     assert with_fallback(primary, _never_built) is primary
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2", " 1"], ids=["true", "yes", "two", "space"])
+def test_with_fallback_flag_not_zero_or_one_raises_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # A typo must not quietly turn the fallback off.
+    monkeypatch.setenv("UNDERWRITING_FALLBACK", value)
+
+    with pytest.raises(ValueError, match="UNDERWRITING_FALLBACK"):
+        with_fallback(FakeClient(), _never_built)
 
 
 def test_with_fallback_flag_one_pairs_the_primary_with_the_built_fallback(

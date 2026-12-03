@@ -85,7 +85,10 @@ LLMClient: TypeAlias = ModelClient | FallbackClient
 
 def with_fallback(primary: ModelClient, make_fallback: Callable[[], ModelClient]) -> LLMClient:
     """The primary alone unless UNDERWRITING_FALLBACK=1. The fallback is only built when on."""
-    if os.environ.get("UNDERWRITING_FALLBACK") != "1":
+    flag = os.environ.get("UNDERWRITING_FALLBACK", "")
+    if flag not in ("", "0", "1"):
+        raise ValueError(f"UNDERWRITING_FALLBACK must be 0 or 1, not {flag!r}")
+    if flag != "1":
         return primary
     return FallbackClient(primary, make_fallback())
 
