@@ -10,6 +10,8 @@ run live as normal.
 With UNDERWRITING_FALLBACK=1 in the environment, the model named by FALLBACK_BASE_URL and
 FALLBACK_MODEL gets three attempts of its own before a stage escalates. Injected timeouts hit
 only the primary, so --inject-timeout shows the fallback answering.
+
+A rerun of a case replaces its case file and starts its trace afresh.
 """
 
 import argparse
@@ -71,9 +73,7 @@ def main() -> None:
     load_dotenv()
     configure_logging()
     trace_path = args.traces_dir / f"{args.case_id}.jsonl"
-    if trace_path.exists():
-        trace_path.unlink()  # a rerun must not append to the last run's attempts
-        print(f"removed the previous trace {trace_path}")
+    rerun = trace_path.exists()  # run_case removes it: a rerun never appends to the last run
 
     primary: ModelClient = FoundryAdapter()
     if args.inject:
@@ -87,7 +87,10 @@ def main() -> None:
         client,
         cases_dir=args.cases_dir,
         traces_dir=args.traces_dir,
+        overwrite=True,
     )
+    if rerun:
+        print(f"removed the previous trace {trace_path}")
     print_trace(trace_path)
     print(f"status={record.status} decision={record.decision} expected={case.expected_decision}")
     if record.decision_overrides:

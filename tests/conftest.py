@@ -230,6 +230,7 @@ def run_pipeline(
     sleep: Sleep,
     *,
     application: dict[str, Any] = APPLICATION,
+    overwrite: bool = False,
 ) -> tuple[CaseRecord, list[EventDict]]:
     """Run an application, Priya's by default, through run_case; return the record and events."""
     with capture_logs(processors=[merge_contextvars]) as events:
@@ -240,6 +241,7 @@ def run_pipeline(
             cases_dir=tmp_path / "cases",
             traces_dir=tmp_path / "traces",
             sleep=sleep,
+            overwrite=overwrite,
         )
     return record, events
 

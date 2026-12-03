@@ -67,8 +67,13 @@ def run_case(
     cases_dir: Path,
     traces_dir: Path,
     sleep: Sleep = time.sleep,
+    overwrite: bool = False,
 ) -> CaseRecord:
-    """Run the four stages for one application and return the completed or escalated record."""
+    """Run the four stages for one application and return the completed or escalated record.
+
+    A case file from an earlier run is the audit record, so it is kept and FileExistsError is
+    raised, unless overwrite is True: then the case file is replaced and the old trace removed.
+    """
     run = Run(client, cases_dir, traces_dir, detect_env(client), sleep)
     record = CaseRecord(
         case_id=case_id,
@@ -76,10 +81,15 @@ def run_case(
         created_at=datetime.now(UTC),
         raw_application=raw_application,
     )
+    case_file = cases_dir / f"{case_id}.json"
+    if case_file.exists() and not overwrite:
+        raise FileExistsError(f"{case_file} already exists; pass overwrite=True to replace it")
     started = perf_counter()
     with bound_contextvars(case_id=case_id, trace_id=record.trace_id):
         log.info("case_started")
         _save(record, run.cases_dir)
+        if overwrite:  # after the save, so a failed save leaves the old run whole
+            (traces_dir / f"{case_id}.jsonl").unlink(missing_ok=True)
         # An escalated case is a normal exit: _stage has already referred it, saved it and
         # logged it, and the stages after the failed one never ran.
         with suppress(AgentFailure):

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -263,7 +264,7 @@ def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
     held = tmp_path / "held.json"
     os.link(tmp_path / "cases" / f"{CASE_ID}.json", held)
 
-    run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+    run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
 
     assert CaseRecord.model_validate_json(held.read_text(encoding="utf-8")) == first
 
@@ -278,6 +279,56 @@ def test_run_case_path_like_case_id_writes_nothing(tmp_path: Path, client: FakeC
         _run_escaping_case(tmp_path, client)
 
     assert list(tmp_path.rglob("*")) == []
+
+
+# ---------- run_case: rerun ----------
+
+
+def test_run_case_existing_case_file_raises_naming_it(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    case_file = re.escape(str(tmp_path / "cases" / f"{CASE_ID}.json"))
+
+    with pytest.raises(FileExistsError, match=case_file):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+
+def test_run_case_refused_rerun_leaves_the_case_file_unchanged(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    first, _ = outcome
+
+    with suppress(FileExistsError):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+    assert read_case(tmp_path) == first
+
+
+def test_run_case_refused_rerun_leaves_the_trace_unchanged(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    first, _ = outcome
+
+    with suppress(FileExistsError):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+    assert [entry["trace_id"] for entry in read_entries(tmp_path)] == [first.trace_id] * 4
+
+
+def test_run_case_overwrite_replaces_the_case_file(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    rerun, _ = run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
+
+    assert read_case(tmp_path) == rerun
+
+
+def test_run_case_overwrite_traces_only_the_new_run(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    rerun, _ = run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
+
+    assert [entry["trace_id"] for entry in read_entries(tmp_path)] == [rerun.trace_id] * 4
 
 
 # ---------- run_case: the final decision ----------
