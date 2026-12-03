@@ -1,5 +1,8 @@
 # Multi-Agent Underwriting Pipeline: Project and Setup Plan
 
+> This is the original plan, kept as history. The current rules are in `CLAUDE.md`, and later design
+> changes are the dated revisions in `docs/DESIGN.md`.
+
 Prepared 1 December 2026 for Niraj Pankhania.
 
 ## Summary

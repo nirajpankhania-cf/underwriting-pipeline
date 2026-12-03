@@ -3,13 +3,16 @@
 Usage: python scripts/run_case.py --case low-risk   (ids are in fixtures/applications.json)
        python scripts/run_case.py --case low-risk --inject-timeout risk_scoring
 
+The first line printed says whether the fallback model is on, and which model it is.
+
 With --inject-timeout, every model call made by that one agent times out before it leaves the
 machine, so the terminal shows the retries, the backoff and the escalation. The other agents
 run live as normal.
 
 With UNDERWRITING_FALLBACK=1 in the environment, the model named by FALLBACK_BASE_URL and
 FALLBACK_MODEL gets three attempts of its own before a stage escalates. Injected timeouts hit
-only the primary, so --inject-timeout shows the fallback answering.
+only the primary, so --inject-timeout shows the fallback answering. A recommended approve is
+then referred, because an approve may not rest on a fallback answer.
 
 A rerun of a case replaces its case file and starts its trace afresh.
 """
@@ -24,7 +27,14 @@ from dotenv import load_dotenv
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import Completion, ModelClient, ModelTimeout, Sleep, with_fallback
+from underwriting.llm import (
+    Completion,
+    FallbackClient,
+    ModelClient,
+    ModelTimeout,
+    Sleep,
+    with_fallback,
+)
 from underwriting.logging_setup import configure_logging
 from underwriting.openai_compat import OpenAICompatAdapter
 from underwriting.pipeline import run_case
@@ -87,6 +97,11 @@ def main(
     if args.inject:
         primary = TimeoutInjector(primary, SYSTEM_PROMPTS[args.inject])
     client = with_fallback(primary, OpenAICompatAdapter)
+    # First line of the output, so a screenshot of the failure demo shows which path ran.
+    if isinstance(client, FallbackClient):
+        print(f"fallback: on ({client.fallback.model})")
+    else:
+        print("fallback: off")
 
     case = cases[args.case_id]
     record = run_case(
