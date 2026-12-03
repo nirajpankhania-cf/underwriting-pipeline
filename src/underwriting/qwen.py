@@ -35,6 +35,8 @@ class QwenAdapter:
             raise ModelTimeout(str(exc)) from exc
         except APIError as exc:  # a dropped connection, or an error status such as 429 or 500
             raise ModelUnavailable(str(exc)) from exc
+        if not response.choices:
+            raise ModelUnavailable("the reply had no choices")
         text = response.choices[0].message.content or ""
         usage = response.usage
         tokens = (usage.prompt_tokens, usage.completion_tokens) if usage else (0, 0)

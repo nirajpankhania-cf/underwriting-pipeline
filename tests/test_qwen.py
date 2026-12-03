@@ -101,6 +101,13 @@ def test_qwen_adapter_error_status_raises_model_unavailable_naming_the_status(
         _complete(adapter)
 
 
+def test_qwen_adapter_reply_without_choices_raises_model_unavailable() -> None:
+    adapter = _adapter(lambda request: httpx2.Response(200, json=REPLY | {"choices": []}))
+
+    with pytest.raises(ModelUnavailable, match="no choices"):
+        _complete(adapter)
+
+
 # ---------- detect_env ----------
 
 
