@@ -68,7 +68,15 @@ def mean_per_stage(summaries: list[CaseSummary]) -> dict[Stage, Totals]:
 
 
 def load_summaries(paths: Iterable[Path]) -> list[CaseSummary]:
-    return [summarise(read_trace(path)) for path in sorted(paths)]
+    """One summary per trace file. A file with no entries raises ValueError."""
+    return [_summarise_file(path) for path in sorted(paths)]
+
+
+def _summarise_file(path: Path) -> CaseSummary:
+    entries = read_trace(path)
+    if not entries:
+        raise ValueError(f"{path}: no trace entries")
+    return summarise(entries)
 
 
 def _money(value: float | None) -> str:

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -123,6 +124,14 @@ def test_summarise_total_cost_includes_failed_attempt(summary: CaseSummary) -> N
 
 def test_load_summaries_orders_cases_by_path(two_summaries: list[CaseSummary]) -> None:
     assert [s.case_id for s in two_summaries] == ["case-a", "case-b"]
+
+
+def test_load_summaries_empty_trace_file_raises_naming_it(tmp_path: Path) -> None:
+    empty = tmp_path / "empty.jsonl"
+    empty.touch()
+
+    with pytest.raises(ValueError, match=re.escape(str(empty))):
+        load_summaries([empty])
 
 
 # ---------- mean_per_stage ----------
