@@ -97,6 +97,16 @@ def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
         _complete(_adapter(_refuse))
 
 
+@pytest.mark.parametrize("status", [429, 500, 529, 401], ids=str)
+def test_foundry_adapter_error_status_raises_model_unavailable_naming_the_status(
+    status: int,
+) -> None:
+    adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
+
+    with pytest.raises(ModelUnavailable, match=str(status)):
+        _complete(adapter)
+
+
 # ---------- detect_env ----------
 
 
