@@ -402,6 +402,13 @@ def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
     }
 
 
+def test_run_case_gives_every_stage_a_different_system_prompt(
+    outcome: Outcome, client: FakeClient
+) -> None:
+    # scripts/run_case.py --inject-timeout tells one agent's calls apart by this alone.
+    assert len({call["system"] for call in client.calls}) == len(STAGES)
+
+
 # ---------- run_case: logs ----------
 
 

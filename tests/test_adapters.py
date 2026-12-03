@@ -163,6 +163,24 @@ def test_adapter_outside_ci_is_traced_as_local_live(kit: _Kit) -> None:
 # ---------- import boundary ----------
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import anthropic",
+        "from anthropic.types import Message",
+        "import importlib\nimportlib.import_module('anthropic')",
+        "__import__('anthropic')",
+    ],
+    ids=["import", "from-import", "import-module", "dunder-import"],
+)
+def test_import_scan_finds_each_way_of_importing_a_module(tmp_path: Path, source: str) -> None:
+    # Guards the boundary test below: an import it cannot see is an import it cannot forbid.
+    path = tmp_path / "module.py"
+    path.write_text(source, encoding="utf-8")
+
+    assert "anthropic" in _imported_modules(path)
+
+
 @pytest.mark.parametrize(("sdk", "adapter"), SDK_ADAPTERS.items(), ids=SDK_ADAPTERS.keys())
 def test_sdk_importers_under_src_or_scripts_are_only_its_adapter(sdk: str, adapter: str) -> None:
     files = sorted(ROOT.glob("src/**/*.py")) + sorted(ROOT.glob("scripts/*.py"))

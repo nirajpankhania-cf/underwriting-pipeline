@@ -1,7 +1,12 @@
 import pytest
 from conftest import COMPLETE_PRIYA, RECOMMENDATION_REPLY, FakeClient, make_trace
 
-from underwriting.agents.recommendation import PROMPT_VERSION, recommendation_agent
+from underwriting.agents.recommendation import (
+    PROMPT_VERSION,
+    SYSTEM_PROMPT,
+    recommendation_agent,
+)
+from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import (
@@ -85,6 +90,25 @@ def test_recommendation_agent_sends_overall_risk_score(trace: StageTrace) -> Non
     recommendation_agent(INPUT, client, trace)
 
     assert client.sent()["risk"]["overall_score"] == 25
+
+
+def test_recommendation_agent_sends_its_system_prompt(trace: StageTrace) -> None:
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_recommendation_agent_max_tokens_leaves_room_for_its_output_budget(
+    trace: StageTrace,
+) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
+    client = FakeClient(RECOMMENDATION_REPLY)
+
+    recommendation_agent(INPUT, client, trace)
+
+    assert client.calls[0]["max_tokens"] >= BUDGET["recommendation"].output_tokens
 
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_IDS)

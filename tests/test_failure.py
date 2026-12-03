@@ -24,6 +24,7 @@ from conftest import (
 )
 from structlog.typing import EventDict
 
+from underwriting.agents import recommendation
 from underwriting.llm import Completion
 from underwriting.state import STAGES, CaseRecord, Escalation, Stage
 
@@ -70,6 +71,13 @@ EVERY_FAILURE = [
     for kind, failure in FAILURES.items()
 ]
 
+# A stage before the recommendation failing three times in each way.
+UPSTREAM_FAILURES = [
+    pytest.param((*COMPLETE_REPLIES[:index], failure, failure, failure), id=f"{stage}-{kind}")
+    for index, stage in enumerate(STAGES[:-1])
+    for kind, failure in FAILURES.items()
+]
+
 # Every stage hitting an error nothing retries: a bug, a bad fixture, a full disk.
 CRASH = RuntimeError("LEAKED applicant detail")
 EVERY_CRASH = [
@@ -93,6 +101,17 @@ class SavedSectionsSpy(FakeClient):
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         on_disk = CaseRecord.model_validate_json(self.case_file.read_text())
         self.saved.append([s for s in SECTIONS if getattr(on_disk, s) is not None])
+        return super().complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
+
+
+class RecommendationForbidden(FakeClient):
+    """Fails the test the moment the recommendation agent calls the model."""
+
+    def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
+        if system == recommendation.SYSTEM_PROMPT:
+            # pytest.fail raises past the orchestrator's catch-all for Exception, so the
+            # call cannot be turned into an escalation and go unnoticed.
+            pytest.fail("the recommendation agent was called after an upstream failure")
         return super().complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
 
 
@@ -270,14 +289,12 @@ def test_run_case_risk_scoring_failing_three_times_waits_with_backoff(
     assert backoff_waits == [1.0, 2.0]
 
 
-def test_run_case_risk_scoring_failing_three_times_never_calls_the_recommendation_agent(
-    tmp_path: Path, backoff_waits: list[float]
+@pytest.mark.parametrize("replies", UPSTREAM_FAILURES)
+def test_run_case_upstream_stage_failing_three_times_never_calls_the_recommendation_agent(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
-    client = FakeClient(*RISK_FAILED)
-
-    run_pipeline(tmp_path, client, backoff_waits.append)
-
-    assert len(client.calls) == 5  # intake, enrichment, three risk scoring attempts
+    # allow: no assert; RecommendationForbidden fails the test if the agent is called
+    run_pipeline(tmp_path, RecommendationForbidden(*replies), backoff_waits.append)
 
 
 # ---------- run_case: a request the host rejects ----------

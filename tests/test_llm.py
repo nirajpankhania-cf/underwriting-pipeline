@@ -550,3 +550,14 @@ def test_detect_env_fake_client_in_ci_is_ci(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("CI", "true")
 
     assert detect_env(FakeClient("{}")) == "ci"
+
+
+def test_detect_env_live_client_in_ci_is_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A CI run is never counted as a local live run, whatever client it used.
+    monkeypatch.setenv("CI", "true")
+
+    assert detect_env(FakeClient("{}", live=True)) == "ci"
+
+
+def test_detect_env_live_client_outside_ci_is_local_live() -> None:
+    assert detect_env(FakeClient("{}", live=True)) == "local-live"

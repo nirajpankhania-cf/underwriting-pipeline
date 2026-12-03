@@ -5,7 +5,8 @@ from importlib.resources import files
 import pytest
 from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make_trace
 
-from underwriting.agents.enrichment import enrichment_agent, lookup_records
+from underwriting.agents.enrichment import SYSTEM_PROMPT, enrichment_agent, lookup_records
+from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import EnrichmentInput, EnrichmentOutput, Finding, IntakeOutput
@@ -126,6 +127,23 @@ def test_enrichment_agent_all_providers_found_sends_no_providers_without_data(
     enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
     assert client.sent()["providers_without_data"] == []
+
+
+def test_enrichment_agent_sends_its_system_prompt(trace: StageTrace) -> None:
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_enrichment_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
+    client = FakeClient(ENRICHMENT_REPLY)
+
+    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
+
+    assert client.calls[0]["max_tokens"] >= BUDGET["enrichment"].output_tokens
 
 
 def test_enrichment_agent_unknown_applicant_returns_no_records(trace: StageTrace) -> None:

@@ -3,7 +3,8 @@ from datetime import date
 import pytest
 from conftest import EXPECTED_RISK, PRIYA, RISK_REPLY, FakeClient, make_trace
 
-from underwriting.agents.risk_scoring import PROMPT_VERSION, risk_scoring_agent
+from underwriting.agents.risk_scoring import PROMPT_VERSION, SYSTEM_PROMPT, risk_scoring_agent
+from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import (
@@ -92,6 +93,23 @@ def test_risk_scoring_agent_sends_every_record_id_in_enrichment(trace: StageTrac
     risk_scoring_agent(INPUT, client, trace)
 
     assert [r["record_id"] for r in client.sent()["enrichment"]["records"]] == RECORD_IDS
+
+
+def test_risk_scoring_agent_sends_its_system_prompt(trace: StageTrace) -> None:
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_risk_scoring_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
+    client = FakeClient(RISK_REPLY)
+
+    risk_scoring_agent(INPUT, client, trace)
+
+    assert client.calls[0]["max_tokens"] >= BUDGET["risk_scoring"].output_tokens
 
 
 @pytest.mark.parametrize(

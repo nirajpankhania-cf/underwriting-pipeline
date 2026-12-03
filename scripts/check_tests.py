@@ -3,7 +3,8 @@
 Usage: python scripts/check_tests.py   (exit code 1 when anything is found)
 
 Flags: docstrings, prints, imports from other test files, helpers without a leading underscore
-or with asserts, tests with no assert or more than three, names with "and" or "works" or
+or with asserts, tests with no assert (unless a `# allow: <reason>` comment in the test says
+why, as for an exploding fake) or more than three, names with "and" or "works" or
 "correct", for/if/while in a test body, parametrize without ids, slow tests not named
 test_real_ or lacking the slow and eval markers, a fast test below a slow one, and a file
 without section comments.
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 MAX_ASSERTS = 3
+ALLOW = "# allow:"  # followed by the reason a rule does not apply here
 BAD_WORDS = re.compile(r"_and_|_works|_correct")
 SECTION = re.compile(r"^# -{5,} .+ -{5,}$", re.M)
 
@@ -35,11 +37,12 @@ def _has_ids(decorator: str) -> bool:
     )
 
 
-def _check_test(path: Path, fn: ast.FunctionDef) -> list[str]:
+def _check_test(path: Path, fn: ast.FunctionDef, lines: list[str]) -> list[str]:
     where = f"{path}:{fn.lineno}: {fn.name}"
     checks = sum(isinstance(n, ast.Assert) or _is_raises(n) for n in ast.walk(fn))
+    allowed = any(ALLOW in line for line in lines[fn.lineno - 1 : fn.end_lineno])
     found = []
-    if checks == 0:
+    if checks == 0 and not allowed:
         found.append(f"{where} has no assert")
     if checks > MAX_ASSERTS:
         found.append(f"{where} has {checks} asserts")
@@ -87,7 +90,7 @@ def _check_file(path: Path) -> list[str]:
         if ast.get_docstring(fn):
             found.append(f"{path}:{fn.lineno}: docstring on {fn.name}")
         if fn.name.startswith("test_"):
-            found += _check_test(path, fn)
+            found += _check_test(path, fn, text.splitlines())
             continue
         fixture = any("fixture" in d for d in _decorators(fn))
         if not fixture and not fn.name.startswith("_"):

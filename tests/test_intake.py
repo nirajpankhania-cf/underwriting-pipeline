@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
 
-from underwriting.agents.intake import intake_agent
+from underwriting.agents.intake import SYSTEM_PROMPT, intake_agent
+from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.openai_compat import OpenAICompatAdapter
@@ -43,6 +44,23 @@ def test_intake_agent_sends_application_as_json_user_message(trace: StageTrace) 
     intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
     assert client.calls[0]["user"] == json.dumps(APPLICATION)
+
+
+def test_intake_agent_sends_its_system_prompt(trace: StageTrace) -> None:
+    client = FakeClient(INTAKE_REPLY)
+
+    intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
+
+    assert client.calls[0]["system"] == SYSTEM_PROMPT
+
+
+def test_intake_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:
+    # A cap under the docs/DESIGN.md budget would cut a normal reply short.
+    client = FakeClient(INTAKE_REPLY)
+
+    intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
+
+    assert client.calls[0]["max_tokens"] >= BUDGET["intake"].output_tokens
 
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES.values(), ids=INVALID_REPLIES.keys())
