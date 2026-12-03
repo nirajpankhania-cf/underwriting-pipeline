@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Decision = Literal["approve", "deny", "refer"]
 Stage = Literal["intake", "enrichment", "risk_scoring", "recommendation"]
@@ -61,15 +61,17 @@ class IntakeOutput(Section):
     policy: PolicyRequest
     missing_fields: list[str]
 
-    @field_validator("missing_fields")
-    @classmethod
-    def known_and_unique(cls, names: list[str]) -> list[str]:
-        unknown = sorted(set(names) - set(INTAKE_FIELDS))
-        if unknown:
-            raise ValueError(f"unknown field names in missing_fields: {unknown}")
-        if len(set(names)) != len(names):
-            raise ValueError("missing_fields contains duplicates")
-        return names
+    @model_validator(mode="after")
+    def missing_fields_are_the_null_fields(self) -> "IntakeOutput":
+        """The decision rule reads missing_fields, so the model's list is checked, not trusted."""
+        null = sorted(name for name in INTAKE_FIELDS if self._value(name) is None)
+        if sorted(self.missing_fields) != null:
+            raise ValueError(f"missing_fields must list exactly the null fields: {null}")
+        return self
+
+    def _value(self, field: str) -> object:
+        section, _, name = field.partition(".")
+        return getattr(getattr(self, section), name)
 
 
 class EnrichmentRecord(Section):

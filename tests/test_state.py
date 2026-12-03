@@ -39,6 +39,11 @@ def _intake() -> IntakeOutput:
     )
 
 
+def _without_mileage(missing_fields: list[str]) -> dict[str, object]:
+    policy = {"coverage": "comprehensive", "annual_mileage": None}
+    return _intake().model_dump() | {"policy": policy, "missing_fields": missing_fields}
+
+
 def _record(record_id: str = "claims-001") -> EnrichmentRecord:
     return EnrichmentRecord(
         source="claims_history",
@@ -88,22 +93,27 @@ def test_intake_output_valid_data_round_trips_through_json() -> None:
     assert IntakeOutput.model_validate_json(intake.model_dump_json()) == intake
 
 
-def test_intake_output_known_missing_fields_kept() -> None:
-    names = ["applicant.postcode", "vehicle.year"]
+def test_intake_output_null_field_listed_as_missing_accepted() -> None:
+    intake = IntakeOutput.model_validate(_without_mileage(["policy.annual_mileage"]))
 
-    intake = IntakeOutput.model_validate(_intake().model_dump() | {"missing_fields": names})
-
-    assert intake.missing_fields == names
+    assert intake.missing_fields == ["policy.annual_mileage"]
 
 
 @pytest.mark.parametrize(
     "missing",
-    [["applicant.shoe_size"], ["vehicle.year", "vehicle.year"]],
-    ids=["unknown-name", "duplicate"],
+    [
+        [],
+        ["policy.annual_mileage", "vehicle.year"],
+        ["policy.annual_mileage", "policy.annual_mileage"],
+        ["policy.annual_mileage", "applicant.shoe_size"],
+    ],
+    ids=["null-field-not-listed", "field-with-a-value-listed", "duplicate", "unknown-name"],
 )
-def test_intake_output_bad_missing_fields_raises(missing: list[str]) -> None:
-    with pytest.raises(ValidationError):
-        IntakeOutput.model_validate(_intake().model_dump() | {"missing_fields": missing})
+def test_intake_output_missing_fields_differing_from_the_null_fields_raises(
+    missing: list[str],
+) -> None:
+    with pytest.raises(ValidationError, match="missing_fields must list exactly"):
+        IntakeOutput.model_validate(_without_mileage(missing))
 
 
 # ---------- EnrichmentRecord ----------
