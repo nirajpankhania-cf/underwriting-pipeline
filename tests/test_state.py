@@ -84,6 +84,20 @@ def _case(**overrides: object) -> CaseRecord:
     return CaseRecord.model_validate(fields | overrides)
 
 
+ALL_OK: dict[str, object] = dict.fromkeys(STAGES, "ok")
+
+# Every field a completed, approved case carries. Guardrail tests change one thing at a time.
+COMPLETED: dict[str, object] = {
+    "status": "completed",
+    "stage_status": ALL_OK,
+    "intake": _intake(),
+    "enrichment": _enrichment(),
+    "risk": _risk(),
+    "recommendation": _recommendation(),
+    "decision": "approve",
+}
+
+
 # ---------- IntakeOutput ----------
 
 
@@ -240,20 +254,6 @@ def test_case_record_fresh_no_decision_or_escalation() -> None:
     assert (fresh.decision, fresh.escalation) == (None, None)
 
 
-def test_case_record_completed_round_trips_through_json() -> None:
-    completed = _case(
-        status="completed",
-        stage_status=dict.fromkeys(STAGES, "ok"),
-        intake=_intake(),
-        enrichment=_enrichment(),
-        risk=_risk(),
-        recommendation=_recommendation(),
-        decision="approve",
-    )
-
-    assert CaseRecord.model_validate_json(completed.model_dump_json()) == completed
-
-
 def test_case_record_escalated_with_refer_accepted() -> None:
     escalation = Escalation(failed_stage="risk_scoring", error="timeout", attempts=3)
 
@@ -263,29 +263,70 @@ def test_case_record_escalated_with_refer_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    ("overrides", "rule"),
     [
-        {"status": "escalated", "decision": "refer"},
-        {"status": "escalated", "decision": "approve", "escalation": ESCALATION},
-        {"escalation": ESCALATION},
-        {"decision": "approve"},
-        {"decision": "deny", "recommendation": _recommendation("approve")},
-        {"status": "completed"},
-        {"stage_status": {"intake": "ok"}},
+        ({"stage_status": {"intake": "ok"}}, "exactly the four stages"),
+        ({"status": "escalated", "decision": "refer"}, "an escalated case needs"),
+        (COMPLETED | {"status": "escalated", "escalation": ESCALATION}, "an escalated case needs"),
+        ({"escalation": ESCALATION}, "requires status escalated"),
+        (COMPLETED | {"recommendation": None}, "approve or deny needs"),
+        (COMPLETED | {"decision": "deny"}, "approve or deny needs"),
+        (COMPLETED | {"status": "in_progress"}, "approve or deny needs"),
+        (COMPLETED | {"risk": None}, "a completed case needs"),
+        (
+            COMPLETED | {"stage_status": ALL_OK | {"risk_scoring": "failed"}},
+            "a completed case needs",
+        ),
+        (COMPLETED | {"decision": None}, "a completed case needs"),
+        ({"decision": "refer"}, "a case in progress has no decision"),
+        (COMPLETED | {"decision": "refer"}, "decision_overrides must explain"),
+        (COMPLETED | {"decision_overrides": ["x"]}, "decision_overrides must explain"),
     ],
     ids=[
+        "stage-missing",
         "escalated-without-escalation",
-        "escalation-with-approve",
+        "escalated-with-approve",
         "escalation-while-in-progress",
         "approve-without-recommendation",
         "deny-contradicts-recommendation",
-        "completed-without-recommendation",
-        "stage-missing",
+        "approve-while-in-progress",
+        "completed-without-a-risk-section",
+        "completed-with-a-failed-stage",
+        "completed-without-a-decision",
+        "in-progress-with-a-decision",
+        "refer-differs-from-recommendation-unexplained",
+        "override-on-a-decision-that-stands",
     ],
 )
-def test_case_record_guardrail_breach_raises(overrides: dict[str, object]) -> None:
-    with pytest.raises(ValidationError):
+def test_case_record_guardrail_breach_raises_naming_the_rule(
+    overrides: dict[str, object], rule: str
+) -> None:
+    with pytest.raises(ValidationError, match=rule):
         _case(**overrides)
+
+
+def test_case_record_overridden_approve_with_its_reason_accepted() -> None:
+    referred = _case(**COMPLETED | {"decision": "refer", "decision_overrides": ["score too high"]})
+
+    assert referred.decision == "refer"
+
+
+# ---------- CaseRecord.checked_json ----------
+
+
+def test_checked_json_valid_record_loads_back_equal() -> None:
+    completed = _case(**COMPLETED)
+
+    assert CaseRecord.model_validate_json(completed.checked_json()) == completed
+
+
+def test_checked_json_record_assigned_into_a_breach_raises() -> None:
+    # Assignment does not run the guardrails, so a save must.
+    escalated = _case(status="escalated", decision="refer", escalation=ESCALATION)
+    escalated.decision = "approve"
+
+    with pytest.raises(ValidationError, match="an escalated case needs"):
+        escalated.checked_json()
 
 
 def test_case_record_unknown_field_raises() -> None:

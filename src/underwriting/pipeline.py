@@ -174,7 +174,7 @@ def _escalate(record: CaseRecord, stage: Stage, failure: AgentFailure, cases_dir
     """Refer the case to a human (CLAUDE.md rule 9). This guardrail is code, not a prompt.
 
     The failed stage's section stays empty, every later stage is skipped, and the decision
-    is refer. An escalated record cannot carry approve or deny: CaseRecord rejects it.
+    is refer. An escalated record cannot carry approve or deny: the save rejects it.
     """
     record.stage_status[stage] = "failed"
     for later in STAGES[STAGES.index(stage) + 1 :]:
@@ -202,7 +202,7 @@ def _total_cost(traces: list[StageTrace]) -> float | None:
 
 def _save(record: CaseRecord, cases_dir: Path) -> None:
     cases_dir.mkdir(parents=True, exist_ok=True)
-    (cases_dir / f"{record.case_id}.json").write_text(record.model_dump_json(indent=2))
+    (cases_dir / f"{record.case_id}.json").write_text(record.checked_json())
 
 
 def _elapsed_ms(since: float) -> int:

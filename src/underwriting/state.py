@@ -180,10 +180,24 @@ class CaseRecord(BaseModel):
             raise ValueError("an escalated case needs an escalation block and decision refer")
         if self.escalation is not None and self.status != "escalated":
             raise ValueError("an escalation block requires status escalated")
+        recommended = self.recommendation.decision if self.recommendation else None
         if self.decision in ("approve", "deny") and (
-            self.recommendation is None or self.recommendation.decision != self.decision
+            self.status != "completed" or recommended != self.decision
         ):
-            raise ValueError("approve or deny must match a recommendation section")
-        if self.status == "completed" and (self.recommendation is None or self.decision is None):
-            raise ValueError("a completed case needs a recommendation section and a decision")
+            raise ValueError("approve or deny needs a completed case that recommends the same")
+        if self.status == "completed" and not self._ran_every_stage():
+            raise ValueError("a completed case needs all four sections, every stage ok, a decision")
+        if self.status == "in_progress" and self.decision is not None:
+            raise ValueError("a case in progress has no decision")
+        overridden = self.status == "completed" and recommended != self.decision
+        if overridden != bool(self.decision_overrides):
+            raise ValueError("decision_overrides must explain a refer the model did not recommend")
         return self
+
+    def _ran_every_stage(self) -> bool:
+        sections = (self.intake, self.enrichment, self.risk, self.recommendation, self.decision)
+        return None not in sections and set(self.stage_status.values()) == {"ok"}
+
+    def checked_json(self) -> str:
+        """The record as JSON with the guardrails re-run: assignment alone does not run them."""
+        return CaseRecord.model_validate(self.model_dump()).model_dump_json(indent=2)
