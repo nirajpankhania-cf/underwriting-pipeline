@@ -25,6 +25,7 @@ class CaseSummary:
     env: str
     stages: dict[Stage, Totals]  # the successful attempt of each stage (docs/DESIGN.md budget)
     total: Totals  # every attempt, failed ones included, because they are billed too
+    earlier_runs: int = 0  # runs before this one in the same trace file, not counted
 
 
 def _totals(entries: list[TraceEntry]) -> Totals:
@@ -73,10 +74,14 @@ def load_summaries(paths: Iterable[Path]) -> list[CaseSummary]:
 
 
 def _summarise_file(path: Path) -> CaseSummary:
-    entries = read_trace(path)
-    if not entries:
+    """The last run in the file, grouped by trace_id. The case file on disk is that run's."""
+    runs: dict[str, list[TraceEntry]] = {}
+    for entry in read_trace(path):
+        runs.setdefault(entry.trace_id, []).append(entry)
+    if not runs:
         raise ValueError(f"{path}: no trace entries")
-    return summarise(entries)
+    *earlier, last = runs.values()
+    return replace(summarise(last), earlier_runs=len(earlier))
 
 
 def _money(value: float | None) -> str:
@@ -130,6 +135,9 @@ def print_report(summaries: list[CaseSummary], out: Callable[[str], None] = prin
     for summary in summaries:
         out("")
         out(f"case {summary.case_id}  model={summary.model}  env={summary.env}")
+        if summary.earlier_runs:
+            runs = "run" if summary.earlier_runs == 1 else "runs"
+            out(f"not counted: {summary.earlier_runs} earlier {runs} in the same trace file")
         out(HEADER)
         for stage, totals in summary.stages.items():
             out(_row(stage, totals, BUDGET[stage], summary.model))

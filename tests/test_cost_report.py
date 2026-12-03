@@ -1,4 +1,5 @@
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from underwriting.cost_report import (
 from underwriting.costs import cost_usd
 from underwriting.llm import InvalidOutput
 from underwriting.state import STAGES, Stage
-from underwriting.tracing import StageTrace, read_trace
+from underwriting.tracing import StageTrace, Status, TraceEntry, read_trace
 
 MODEL = "claude-fable-5-2"
 
@@ -27,6 +28,51 @@ TOKENS: dict[Stage, tuple[int, int]] = {
 FLAT_TOKENS: dict[Stage, tuple[int, int]] = {stage: (100, 100) for stage in STAGES}
 
 PRICE_HEADER = f"prices as of 2026-12-02 (USD per million tokens): {MODEL}: in $8.00 / out $40.00"
+
+
+def _entry(
+    step: Stage,
+    *,
+    tokens: tuple[int, int] = (100, 100),
+    status: Status = "ok",
+    trace_id: str = "run-2",
+) -> TraceEntry:
+    # One live attempt as the trace records it, built directly so every number is chosen.
+    input_tokens, output_tokens = tokens
+    return TraceEntry(
+        trace_id=trace_id,
+        case_id="case-c",
+        step=step,
+        agent=f"{step}_agent",
+        timestamp=datetime(2026, 12, 3, tzinfo=UTC),
+        duration_ms=1_000,
+        input="in",
+        input_source=[],
+        output="out",
+        state_writes=step if status == "ok" else None,
+        tokens_used=input_tokens + output_tokens,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_usd=cost_usd(MODEL, input_tokens, output_tokens),
+        attempt=1,
+        status=status,
+        error=None,
+        model=MODEL,
+        prompt_version="v1",
+        source_ids=[],
+        env="local-live",
+    )
+
+
+def _write(path: Path, entries: list[TraceEntry]) -> Path:
+    path.write_text("".join(e.model_dump_json() + "\n" for e in entries), encoding="utf-8")
+    return path
+
+
+# The same case run twice into one trace file: a big first run, then 100/100 per stage.
+TWO_RUNS = [_entry(stage, tokens=(500, 500), trace_id="run-1") for stage in STAGES] + [
+    _entry(stage) for stage in STAGES
+]
 
 
 # One ok entry per stage; the risk scoring stage first fails once with 50/5 tokens.
@@ -126,6 +172,12 @@ def test_load_summaries_orders_cases_by_path(two_summaries: list[CaseSummary]) -
     assert [s.case_id for s in two_summaries] == ["case-a", "case-b"]
 
 
+def test_load_summaries_file_with_two_runs_reports_only_the_last(tmp_path: Path) -> None:
+    [summary] = load_summaries([_write(tmp_path / "c.jsonl", TWO_RUNS)])
+
+    assert summary.total.input_tokens == 4 * 100
+
+
 def test_load_summaries_empty_trace_file_raises_naming_it(tmp_path: Path) -> None:
     empty = tmp_path / "empty.jsonl"
     empty.touch()
@@ -207,3 +259,11 @@ def test_print_report_unpriced_model_shows_na_for_case_total_cost(
     unpriced_lines: list[str],
 ) -> None:
     assert "n/a  (n/a)" in unpriced_lines[-1]
+
+
+def test_print_report_file_with_two_runs_says_the_earlier_run_is_not_counted(
+    tmp_path: Path,
+) -> None:
+    lines = _report_lines(load_summaries([_write(tmp_path / "c.jsonl", TWO_RUNS)]))
+
+    assert "not counted: 1 earlier run in the same trace file" in lines
