@@ -43,9 +43,9 @@ connection or name lookup raise NetworkBlocked; afterwards it resets structlog, 
 of configure_logging or of a script changes for the whole process. Slow tests are left alone.
 
 Collection. Plain `pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs
-them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test
-marked fallback skips when FALLBACK_API_KEY is not set, and every other eval test skips when
-ANTHROPIC_FOUNDRY_API_KEY is not set.
+them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test skips,
+naming what is missing, unless every variable its model needs is set: FALLBACK_VARIABLES for
+one marked fallback, FOUNDRY_VARIABLES for the rest.
 """
 
 import importlib.util
@@ -91,7 +91,7 @@ from underwriting.state import (
     RiskOutput,
     Vehicle,
 )
-from underwriting.tracing import StageTrace
+from underwriting.tracing import Env, StageTrace
 
 # ---------- Priya's case ----------
 
@@ -289,8 +289,11 @@ def ask(client: LLMClient, trace: StageTrace, sleep: Sleep) -> Answer:
     ).output
 
 
-def make_trace(path: Path) -> StageTrace:
-    """A stage trace for a single agent call outside the pipeline, written to `path`."""
+def make_trace(path: Path, env: Env = "local-fake") -> StageTrace:
+    """A stage trace for a single agent call outside the pipeline, written to `path`.
+
+    A real-model test passes env=detect_env(client), so its entries are not labelled fake.
+    """
     return StageTrace(
         path=path,
         case_id="case-test",
@@ -299,7 +302,7 @@ def make_trace(path: Path) -> StageTrace:
         agent="test_agent",
         input_source=["raw_application"],
         state_writes="test",
-        env="local-fake",
+        env=env,
     )
 
 
@@ -498,11 +501,27 @@ def fast_test_isolation(
 # ---------- collection ----------
 
 
+# What a real-model test needs set, each entry one variable or a choice of them. The SDK finds
+# Foundry by its resource name or by a base URL.
+FOUNDRY_VARIABLES = (
+    ("ANTHROPIC_FOUNDRY_API_KEY",),
+    ("UNDERWRITING_MODEL",),
+    ("ANTHROPIC_FOUNDRY_RESOURCE", "ANTHROPIC_FOUNDRY_BASE_URL"),
+)
+FALLBACK_VARIABLES = (("FALLBACK_API_KEY",), ("FALLBACK_BASE_URL",), ("FALLBACK_MODEL",))
+
+
+def missing_variables(*, fallback: bool) -> list[str]:
+    """The variables a real-model test needs that are not set, so it can skip naming them."""
+    needed = FALLBACK_VARIABLES if fallback else FOUNDRY_VARIABLES
+    return [" or ".join(names) for names in needed if not any(map(os.environ.get, names))]
+
+
 @pytest.hookimpl(trylast=True)  # after -m has deselected, so `items` is what will run
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     if any(item.get_closest_marker("slow") for item in items):
         load_dotenv()
     for item in items:
-        key = "FALLBACK_API_KEY" if "fallback" in item.keywords else "ANTHROPIC_FOUNDRY_API_KEY"
-        if "eval" in item.keywords and not os.environ.get(key):
-            item.add_marker(pytest.mark.skip(reason=f"{key} is not set"))
+        missing = missing_variables(fallback="fallback" in item.keywords)
+        if "eval" in item.keywords and missing:
+            item.add_marker(pytest.mark.skip(reason=f"not set: {', '.join(missing)}"))

@@ -8,7 +8,7 @@ from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make
 from underwriting.agents.enrichment import SYSTEM_PROMPT, enrichment_agent, lookup_records
 from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.state import EnrichmentInput, EnrichmentOutput, Finding, IntakeOutput
 from underwriting.tracing import StageTrace, read_trace
 
@@ -48,7 +48,7 @@ NOBODY = _with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 def real_enrichment_output(tmp_path_factory: pytest.TempPathFactory) -> EnrichmentOutput:
     # One paid call for the whole real-model section.
     client = FoundryAdapter()
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "enrichment.jsonl")
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "enrichment.jsonl", detect_env(client))
     return enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
 

@@ -8,7 +8,7 @@ from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
 from underwriting.agents.intake import SYSTEM_PROMPT, intake_agent
 from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.openai_compat import OpenAICompatAdapter
 from underwriting.state import IntakeInput, IntakeOutput
 from underwriting.tracing import StageTrace
@@ -23,7 +23,7 @@ INVALID_REPLIES = {
 def real_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
     # One real call per module; the slow tests below each read one fact from it.
     client = FoundryAdapter()
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "intake.jsonl")
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "intake.jsonl", detect_env(client))
     return intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
 
@@ -106,9 +106,10 @@ def test_real_intake_agent_reports_annual_mileage_missing(real_intake: IntakeOut
 @pytest.mark.eval
 @pytest.mark.fallback
 def test_real_intake_agent_on_the_fallback_model_passes_the_gate(tmp_path: Path) -> None:
-    trace = make_trace(tmp_path / "intake.jsonl")
+    client = OpenAICompatAdapter()
+    trace = make_trace(tmp_path / "intake.jsonl", detect_env(client))
 
-    output = intake_agent(IntakeInput(raw_application=APPLICATION), OpenAICompatAdapter(), trace)
+    output = intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
     assert output.applicant.full_name == "Priya Shah"
     assert trace.entries[-1].model == os.environ["FALLBACK_MODEL"]

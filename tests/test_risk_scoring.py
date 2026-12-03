@@ -5,8 +5,9 @@ from conftest import EXPECTED_RISK, PRIYA, RISK_REPLY, FakeClient, make_trace
 
 from underwriting.agents.risk_scoring import PROMPT_VERSION, SYSTEM_PROMPT, risk_scoring_agent
 from underwriting.costs import BUDGET
+from underwriting.decision import DENY_FROM
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.state import (
     EnrichmentOutput,
     EnrichmentRecord,
@@ -156,25 +157,40 @@ def test_risk_scoring_agent_trace_entry_cites_records_under_prompt_version(
 # ---------- real model (slow) ----------
 
 
+RealRisk = tuple[RiskOutput, StageTrace]
+
+
 @pytest.fixture(scope="module")
-def real_risk_output(tmp_path_factory: pytest.TempPathFactory) -> RiskOutput:
-    # One paid call per module; every real test below reads this cached output.
+def real_risk(tmp_path_factory: pytest.TempPathFactory) -> RealRisk:
+    # One paid call per module; every real test below reads this cached output and its trace.
     client = FoundryAdapter()
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
-    return risk_scoring_agent(INPUT, client, trace)
+    trace = make_trace(tmp_path_factory.mktemp("trace") / "risk.jsonl", detect_env(client))
+    return risk_scoring_agent(INPUT, client, trace), trace
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_risk_scoring_agent_scores_priya_within_0_to_100(
-    real_risk_output: RiskOutput,
+def test_real_risk_scoring_agent_clean_record_scores_below_the_deny_band(
+    real_risk: RealRisk,
 ) -> None:
-    assert 0 <= real_risk_output.overall_score <= 100
+    # No claims, credit band B and a medium-theft area: nothing here justifies a deny.
+    risk, _ = real_risk
+
+    assert risk.overall_score < DENY_FROM
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_risk_scoring_agent_scores_priya_with_at_least_one_factor(
-    real_risk_output: RiskOutput,
-) -> None:
-    assert len(real_risk_output.factors) >= 1
+def test_real_risk_scoring_agent_rationale_mentions_the_mileage_gap(real_risk: RealRisk) -> None:
+    # The prompt asks the rationale to mention every data gap; INPUT has one, the mileage.
+    risk, _ = real_risk
+
+    assert "mileage" in risk.rationale.lower()
+
+
+@pytest.mark.slow
+@pytest.mark.eval
+def test_real_risk_scoring_agent_traces_one_ok_attempt(real_risk: RealRisk) -> None:
+    _, trace = real_risk
+
+    assert [entry.status for entry in trace.entries] == ["ok"]

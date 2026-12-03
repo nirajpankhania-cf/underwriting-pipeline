@@ -8,7 +8,7 @@ from underwriting.agents.recommendation import (
 )
 from underwriting.costs import BUDGET
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import AgentFailure
+from underwriting.llm import AgentFailure, detect_env
 from underwriting.state import (
     Finding,
     RecommendationInput,
@@ -151,21 +151,17 @@ def test_recommendation_agent_traces_the_prompt_version(trace: StageTrace) -> No
 @pytest.fixture(scope="module")
 def real_output(tmp_path_factory: pytest.TempPathFactory) -> RecommendationOutput:
     # One paid call per module; every real test below reads this cached output.
-    trace = make_trace(tmp_path_factory.mktemp("trace") / "recommendation.jsonl")
-    return recommendation_agent(INPUT, FoundryAdapter(), trace)
+    client = FoundryAdapter()
+    trace = make_trace(
+        tmp_path_factory.mktemp("trace") / "recommendation.jsonl", detect_env(client)
+    )
+    return recommendation_agent(INPUT, client, trace)
 
 
 @pytest.mark.slow
 @pytest.mark.eval
-def test_real_recommendation_agent_complete_case_returns_a_known_decision(
+def test_real_recommendation_agent_complete_low_risk_case_is_not_denied(
     real_output: RecommendationOutput,
 ) -> None:
-    assert real_output.decision in {"approve", "deny", "refer"}
-
-
-@pytest.mark.slow
-@pytest.mark.eval
-def test_real_recommendation_agent_complete_case_gives_at_least_one_reason(
-    real_output: RecommendationOutput,
-) -> None:
-    assert len(real_output.reasons) >= 1
+    # Nothing missing, no claims and a score of 25: a deny would contradict every input.
+    assert real_output.decision != "deny"
