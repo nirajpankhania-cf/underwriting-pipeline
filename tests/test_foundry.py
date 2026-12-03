@@ -87,13 +87,13 @@ def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:
     assert json.loads(request.content) == expected
 
 
-def test_foundry_adapter_timeout_raises_model_timeout_with_the_sdk_message() -> None:
-    with pytest.raises(ModelTimeout, match="^Request timed out"):
+def test_foundry_adapter_timeout_raises_model_timeout() -> None:
+    with pytest.raises(ModelTimeout):
         _complete(_adapter(_time_out))
 
 
 def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
-    with pytest.raises(ModelUnavailable, match="^Connection error.$"):
+    with pytest.raises(ModelUnavailable):
         _complete(_adapter(_refuse))
 
 

@@ -10,7 +10,7 @@ these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
 text or exception, is used once in order, and every complete() call is recorded in `calls`.
-timeout() and connection_error() build the port's two failures with the SDK's messages.
+timeout() and connection_error() build the port's two failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
 the structlog events. read_entries and read_case read back what the run wrote to disk, and
@@ -131,16 +131,12 @@ REPLIES = (INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, RECOMMENDATION_REPLY)
 
 
 def timeout() -> ModelTimeout:
-    """What FoundryAdapter raises when a call exceeds its timeout, with the SDK's message."""
-    return ModelTimeout(
-        "Request timed out or interrupted. This could be due to a network timeout, dropped"
-        " connection, or request cancellation. See"
-        " https://docs.anthropic.com/en/api/errors#long-requests for more details."
-    )
+    """What an adapter raises when a call exceeds its timeout."""
+    return ModelTimeout("Request timed out.")
 
 
 def connection_error() -> ModelUnavailable:
-    """What FoundryAdapter raises when the connection drops, with the SDK's message."""
+    """What an adapter raises when the connection drops."""
     return ModelUnavailable("Connection error.")
 
 
