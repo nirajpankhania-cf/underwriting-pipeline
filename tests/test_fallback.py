@@ -69,7 +69,9 @@ def _never_built() -> ModelClient:
 
 
 @pytest.fixture
-def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
+def both_failed(
+    trace: StageTrace, backoff_waits: list[float], fake_model_name: None
+) -> AgentFailure:
     client = FallbackClient(
         FakeClient(*THREE_TIMEOUTS), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
     )
@@ -79,14 +81,14 @@ def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
 
 
 @pytest.fixture
-def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
+def rescued_case(tmp_path: Path, backoff_waits: list[float], fake_model_name: None) -> Run:
     # Risk scoring fails three times on the primary, then the fallback answers it.
     client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=FALLBACK))
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
 @pytest.fixture
-def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
+def unrescued_case(tmp_path: Path, backoff_waits: list[float], fake_model_name: None) -> Run:
     # Risk scoring fails three times on the primary and three more on the fallback.
     client = FallbackClient(
         FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
