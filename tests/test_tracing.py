@@ -20,7 +20,7 @@ def _attempt(trace: StageTrace, text: str) -> None:
 
 
 def _failed_attempt(trace: StageTrace) -> None:
-    with (
+    with (  # noqa: PT012 trace.attempt must re-raise what its body raises
         pytest.raises(TimeoutError),
         trace.attempt(model="test-model", prompt_version="v1", input="x", source_ids=[]) as span,
     ):

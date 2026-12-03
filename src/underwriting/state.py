@@ -152,7 +152,7 @@ WRITE_ONCE = ("intake", "enrichment", "risk", "recommendation")
 
 
 def _all_pending() -> dict[Stage, StageStatus]:
-    return {stage: "pending" for stage in STAGES}
+    return dict.fromkeys(STAGES, "pending")
 
 
 class CaseRecord(BaseModel):

@@ -52,6 +52,7 @@ def test_intake_agent_sends_its_system_prompt(trace: StageTrace) -> None:
     intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
     assert client.calls[0]["system"] == SYSTEM_PROMPT
+    assert client.calls[0]["system"].startswith("You are the intake step")
 
 
 def test_intake_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:

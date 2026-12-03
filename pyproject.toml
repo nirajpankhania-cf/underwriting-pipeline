@@ -7,17 +7,20 @@ name = "underwriting"
 version = "0.1.0"
 description = "Four-agent insurance underwriting pipeline (course assignment)"
 requires-python = ">=3.11"
+# Each floor is the minor version tested; each cap stops the next major arriving unseen.
 dependencies = [
-    "anthropic",
-    "openai",
-    "pydantic>=2",
-    "structlog",
-    "python-dotenv",
+    "anthropic>=2.16,<3",
+    "openai>=3.63,<4",
+    "pydantic>=2.14,<3",
+    "structlog>=26.1,<27",
+    "python-dotenv>=1.2,<2",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pytest-cov",
+    "httpx2>=2.17,<3",  # the tests build SDK clients over httpx2.MockTransport
     "ruff",
     "mypy",
     "pyright",
@@ -34,21 +37,48 @@ underwriting = ["fixtures/*.json"]
 testpaths = ["tests"]
 # Slow tests call the real model through Foundry. Plain `pytest` deselects them so nothing
 # costs tokens by accident; `pytest -m slow` opts in, and conftest skips them without a key.
-addopts = "--strict-markers -m 'not slow'"
+addopts = "--strict-markers --strict-config -m 'not slow'"
+xfail_strict = true
+# A warning is a failure, so a deprecation surfaces in the test run, not after an upgrade.
+filterwarnings = ["error"]
 markers = [
     "slow: calls a real model (deselected by default; run with -m slow)",
-    "eval: costs tokens; skipped when ANTHROPIC_FOUNDRY_API_KEY is not set",
-    "fallback: calls the fallback model instead; skipped when FALLBACK_API_KEY is not set",
+    "eval: costs tokens; skipped unless the key, the model name and the resource or base URL are set",
+    "fallback: calls the fallback model instead; skipped unless its key, base URL and model are set",
 ]
+
+# CI measures branch coverage with `pytest --cov`; plain `pytest` stays fast and skips it.
+[tool.coverage.run]
+source = ["underwriting"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 99  # measured 99.49% on 2026-12-03 (two unreachable lines)
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-# Lint and format Python only, not code blocks inside the Markdown docs
-extend-exclude = ["*.md"]
+# Lint and format Python only, not code blocks inside the Markdown docs, and not the
+# untracked local .claude/ folder, so `ruff check .` at the root sees what CI sees.
+extend-exclude = ["*.md", ".claude"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP"]
+select = [
+    "E", "F", "I", "B", "UP",  # errors, imports, bugbear, modern syntax
+    "S", "BLE", "DTZ",         # security, blind except, naive datetimes
+    "SIM", "C4", "PTH", "RUF", # simpler code, comprehensions, pathlib, ruff's own
+    "PT", "N", "ARG",          # pytest style, naming, unused arguments
+]
+# AgentFailure, ModelTimeout and the rest are named in CLAUDE.md and the design; an Error
+# suffix would rename the public failure types for no change in behaviour.
+ignore = ["N818"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, run the CLI scripts in a subprocess, and request fixtures for their side
+# effects (an argument the body never reads, or a handler that ignores its request).
+"tests/**" = ["S101", "S603", "ARG001", "ARG005"]
 
 [tool.pyright]
 include = ["src", "tests", "scripts"]
@@ -60,9 +90,14 @@ pythonVersion = "3.11"
 typeCheckingMode = "standard"
 
 [tool.mypy]
-files = ["src"]
+files = ["src", "tests", "scripts"]
 python_version = "3.11"
 plugins = ["pydantic.mypy"]
-disallow_untyped_defs = true
-warn_unused_ignores = true
-warn_return_any = true
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[tool.pydantic-mypy]
+# Type-check the arguments of every model constructor, as a call to a function would be.
+init_forbid_extra = true
+init_typed = true

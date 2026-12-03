@@ -1,5 +1,4 @@
-# Git hooks that run on every `git commit`.
-# To activate: copy this file to the repo root as `.pre-commit-config.yaml`, then run `pre-commit install`.
+# Git hooks that run on every `git commit`. To activate them once per clone: pre-commit install
 # Refresh hook versions with: pre-commit autoupdate
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -24,6 +23,19 @@ repos:
 
   - repo: local
     hooks:
+      # These two use the project's .venv, which has the packages mypy needs to see.
+      - id: mypy
+        name: mypy (src, tests, scripts)
+        entry: .venv/bin/mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: check-tests
+        name: test style check
+        entry: .venv/bin/python scripts/check_tests.py
+        language: system
+        files: ^(tests/|scripts/check_tests\.py$)
+        pass_filenames: false
       - id: forbid-env-file
         name: never commit .env
         entry: .env holds your Foundry key and must not be committed

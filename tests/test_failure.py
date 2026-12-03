@@ -32,7 +32,7 @@ from underwriting.state import STAGES, CaseRecord, Escalation, Stage
 # so it is approved when every stage answers and a refer below can only come from the failure.
 OK_TO_RISK: Replies = COMPLETE_REPLIES[:2]
 INTAKE_FAILED: Replies = ("not json", "not json", "not json")
-RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(), timeout())
+RECOMMENDATION_FAILED: Replies = (*OK_TO_RISK, RISK_REPLY, timeout(), timeout(), timeout())
 
 # An intake reply that puts the applicant's first name where a number belongs. The gate rejects
 # it three times; its error may name the field but must not quote the value.

@@ -102,6 +102,7 @@ def test_risk_scoring_agent_sends_its_system_prompt(trace: StageTrace) -> None:
     risk_scoring_agent(INPUT, client, trace)
 
     assert client.calls[0]["system"] == SYSTEM_PROMPT
+    assert client.calls[0]["system"].startswith("You are the risk scoring step")
 
 
 def test_risk_scoring_agent_max_tokens_leaves_room_for_its_output_budget(trace: StageTrace) -> None:
