@@ -1,9 +1,13 @@
 import json
+import os
+import re
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import (
+    APPLICATION,
     CASE_ID,
     COMPLETE_REPLIES,
     EXPECTED_RISK,
@@ -16,8 +20,10 @@ from conftest import (
     read_entries,
     run_pipeline,
 )
+from pydantic import ValidationError
 from structlog.typing import EventDict
 
+from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
 from underwriting.tracing import print_trace
 
@@ -86,6 +92,10 @@ DENIED_REPLIES = (*COMPLETE_REPLIES[:2], HIGH_SCORE, DENY)
 APPROVE_ON_HIGH_SCORE = (*COMPLETE_REPLIES[:2], HIGH_SCORE, COMPLETE_REPLIES[3])
 DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 
+# Priya's application under a name outside ASCII, to catch a platform-default encoding.
+ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
+ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
+
 Outcome = tuple[CaseRecord, list[EventDict]]
 
 
@@ -110,6 +120,11 @@ def priced_outcome(
 ) -> Outcome:
     monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
     return run_pipeline(tmp_path, client, backoff_waits.append)
+
+
+def _run_escaping_case(tmp_path: Path, client: FakeClient) -> None:
+    # Joined to cases_dir as it stands, this id would put the file one folder up.
+    run_case("../escaped", APPLICATION, client, cases_dir=tmp_path / "cases", traces_dir=tmp_path)
 
 
 def _sent(client: FakeClient, call: int) -> Any:
@@ -221,6 +236,99 @@ def test_run_case_all_stages_ok_marks_every_stage_ok(outcome: Outcome, tmp_path:
 
 def test_run_case_all_stages_ok_completes_the_case(outcome: Outcome, tmp_path: Path) -> None:
     assert read_case(tmp_path).status == "completed"
+
+
+# ---------- run_case: case file on disk ----------
+
+
+def test_run_case_non_ascii_name_round_trips_through_the_case_file(
+    tmp_path: Path, client: FakeClient, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, client, backoff_waits.append, application=ZOE_APPLICATION)
+
+    assert read_case(tmp_path).raw_application == ZOE_APPLICATION
+
+
+def test_run_case_leaves_only_the_case_file_in_the_cases_folder(
+    outcome: Outcome, tmp_path: Path
+) -> None:
+    assert [path.name for path in (tmp_path / "cases").iterdir()] == [f"{CASE_ID}.json"]
+
+
+def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    # A hard link keeps the old file alive. Writing in place would change it under the
+    # reader; a replace gives the case path a new file and leaves the old one complete.
+    first, _ = outcome
+    held = tmp_path / "held.json"
+    os.link(tmp_path / "cases" / f"{CASE_ID}.json", held)
+
+    run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
+
+    assert CaseRecord.model_validate_json(held.read_text(encoding="utf-8")) == first
+
+
+def test_run_case_path_like_case_id_raises(tmp_path: Path, client: FakeClient) -> None:
+    with pytest.raises(ValidationError):
+        _run_escaping_case(tmp_path, client)
+
+
+def test_run_case_path_like_case_id_writes_nothing(tmp_path: Path, client: FakeClient) -> None:
+    with suppress(ValidationError):
+        _run_escaping_case(tmp_path, client)
+
+    assert list(tmp_path.rglob("*")) == []
+
+
+# ---------- run_case: rerun ----------
+
+
+def test_run_case_existing_case_file_raises_naming_it(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    case_file = re.escape(str(tmp_path / "cases" / f"{CASE_ID}.json"))
+
+    with pytest.raises(FileExistsError, match=case_file):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+
+def test_run_case_refused_rerun_leaves_the_case_file_unchanged(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    first, _ = outcome
+
+    with suppress(FileExistsError):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+    assert read_case(tmp_path) == first
+
+
+def test_run_case_refused_rerun_leaves_the_trace_unchanged(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    first, _ = outcome
+
+    with suppress(FileExistsError):
+        run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+    assert [entry["trace_id"] for entry in read_entries(tmp_path)] == [first.trace_id] * 4
+
+
+def test_run_case_overwrite_replaces_the_case_file(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    rerun, _ = run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
+
+    assert read_case(tmp_path) == rerun
+
+
+def test_run_case_overwrite_traces_only_the_new_run(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    rerun, _ = run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append, overwrite=True)
+
+    assert [entry["trace_id"] for entry in read_entries(tmp_path)] == [rerun.trace_id] * 4
 
 
 # ---------- run_case: the final decision ----------
@@ -367,6 +475,36 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
     _, events = priced_outcome
 
     assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(4 * PER_CALL_COST)
+
+
+# ---------- run_case: unpriced model ----------
+
+
+@pytest.fixture
+def live_client(client: FakeClient) -> FakeClient:
+    client.live = True  # traced as local-live, as FoundryAdapter is
+    return client
+
+
+def test_run_case_live_unpriced_model_warns_once_naming_it(
+    tmp_path: Path, live_client: FakeClient, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
+
+    assert [event["models"] for event in named(events, "model_unpriced")] == [["test-model"]]
+
+
+def test_run_case_live_priced_model_does_not_warn(
+    tmp_path: Path,
+    live_client: FakeClient,
+    backoff_waits: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+
+    _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
+
+    assert named(events, "model_unpriced") == []
 
 
 # ---------- print_trace ----------

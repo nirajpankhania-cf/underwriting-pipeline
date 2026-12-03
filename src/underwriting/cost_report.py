@@ -21,10 +21,11 @@ class Totals:
 @dataclass(frozen=True)
 class CaseSummary:
     case_id: str
-    model: str
+    models: tuple[str, ...]  # in order of first use: the primary, then any fallback
     env: str
     stages: dict[Stage, Totals]  # the successful attempt of each stage (docs/DESIGN.md budget)
     total: Totals  # every attempt, failed ones included, because they are billed too
+    earlier_runs: int = 0  # runs before this one in the same trace file, not counted
 
 
 def _totals(entries: list[TraceEntry]) -> Totals:
@@ -47,7 +48,8 @@ def summarise(entries: list[TraceEntry]) -> CaseSummary:
             successful = [e for e in attempts if e.status == "ok"] or attempts[-1:]
             stages[stage] = replace(_totals(successful), attempts=len(attempts))
     first = entries[0]
-    return CaseSummary(first.case_id, first.model, first.env, stages, _totals(entries))
+    models = tuple(dict.fromkeys(e.model for e in entries))
+    return CaseSummary(first.case_id, models, first.env, stages, _totals(entries))
 
 
 def mean_per_stage(summaries: list[CaseSummary]) -> dict[Stage, Totals]:
@@ -68,7 +70,19 @@ def mean_per_stage(summaries: list[CaseSummary]) -> dict[Stage, Totals]:
 
 
 def load_summaries(paths: Iterable[Path]) -> list[CaseSummary]:
-    return [summarise(read_trace(path)) for path in sorted(paths)]
+    """One summary per trace file. A file with no entries raises ValueError."""
+    return [_summarise_file(path) for path in sorted(paths)]
+
+
+def _summarise_file(path: Path) -> CaseSummary:
+    """The last run in the file, grouped by trace_id. The case file on disk is that run's."""
+    runs: dict[str, list[TraceEntry]] = {}
+    for entry in read_trace(path):
+        runs.setdefault(entry.trace_id, []).append(entry)
+    if not runs:
+        raise ValueError(f"{path}: no trace entries")
+    *earlier, last = runs.values()
+    return replace(summarise(last), earlier_runs=len(earlier))
 
 
 def _money(value: float | None) -> str:
@@ -111,7 +125,7 @@ HEADER = "".join(
 
 def print_report(summaries: list[CaseSummary], out: Callable[[str], None] = print) -> None:
     """Per case, then the mean per agent across cases. A ! marks a value over its budget."""
-    for model in sorted({s.model for s in summaries}):
+    for model in sorted({model for s in summaries for model in s.models}):
         price = USD_PER_MTOK.get(model)
         rate = (
             "no price"
@@ -120,16 +134,24 @@ def print_report(summaries: list[CaseSummary], out: Callable[[str], None] = prin
         )
         out(f"prices as of {PRICES_AS_OF} (USD per million tokens): {model}: {rate}")
     for summary in summaries:
-        out("")
-        out(f"case {summary.case_id}  model={summary.model}  env={summary.env}")
-        out(HEADER)
-        for stage, totals in summary.stages.items():
-            out(_row(stage, totals, BUDGET[stage], summary.model))
-        out(_row("case total", summary.total, CASE_BUDGET, summary.model))
+        _print_case(summary, out)
     if len(summaries) > 1:
-        model = summaries[0].model
+        model = summaries[0].models[0]
         out("")
         out(f"mean per agent across {len(summaries)} cases (successful attempt only)")
         out(HEADER)
         for stage, totals in mean_per_stage(summaries).items():
             out(_row(stage, totals, BUDGET[stage], model))
+
+
+def _print_case(summary: CaseSummary, out: Callable[[str], None]) -> None:
+    out("")
+    out(f"case {summary.case_id}  model={','.join(summary.models)}  env={summary.env}")
+    if summary.earlier_runs:
+        runs = "run" if summary.earlier_runs == 1 else "runs"
+        out(f"not counted: {summary.earlier_runs} earlier {runs} in the same trace file")
+    out(HEADER)
+    primary = summary.models[0]  # the budget is priced for the primary model
+    for stage, totals in summary.stages.items():
+        out(_row(stage, totals, BUDGET[stage], primary))
+    out(_row("case total", summary.total, CASE_BUDGET, primary))

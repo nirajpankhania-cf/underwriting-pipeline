@@ -50,6 +50,21 @@ ENRICHMENT = EnrichmentOutput(
 INPUT = RiskScoringInput(intake=PRIYA, enrichment=ENRICHMENT)
 
 
+def _with_overall_score(score: str) -> str:
+    # RISK_REPLY with its overall_score written as `score`, exactly as JSON text.
+    return RISK_REPLY.replace('"overall_score": 25', f'"overall_score": {score}')
+
+
+# Scores the gate accepts, as JSON text, and the int each becomes. Pydantic's lax mode turns a
+# numeric string or a whole float into an int; a fractional float is refused (see below).
+ACCEPTED_SCORES = [
+    pytest.param('"25"', 25, id="numeric-string"),
+    pytest.param("25.0", 25, id="whole-float"),
+    pytest.param("0", 0, id="lowest"),
+    pytest.param("100", 100, id="highest"),
+]
+
+
 def _sent(client: FakeClient) -> dict[str, Any]:
     # The JSON the agent sent as the user message of its only call.
     return json.loads(client.calls[0]["user"])
@@ -106,8 +121,8 @@ def test_risk_scoring_agent_sends_every_record_id_in_enrichment(
 
 @pytest.mark.parametrize(
     "reply",
-    ["not json", RISK_REPLY.replace('"overall_score": 25', '"overall_score": 101')],
-    ids=["not-json", "overall-score-out-of-range"],
+    ["not json", _with_overall_score("101"), _with_overall_score("25.5")],
+    ids=["not-json", "overall-score-out-of-range", "overall-score-fractional"],
 )
 def test_risk_scoring_agent_three_invalid_replies_raises_agent_failure(
     fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
@@ -116,6 +131,15 @@ def test_risk_scoring_agent_three_invalid_replies_raises_agent_failure(
 
     with pytest.raises(AgentFailure):
         risk_scoring_agent(INPUT, client, trace, sleep=backoff_waits.append)
+
+
+@pytest.mark.parametrize(("score", "expected"), ACCEPTED_SCORES)
+def test_risk_scoring_agent_accepted_overall_score_becomes_an_int(
+    fake_model_name: None, trace: StageTrace, score: str, expected: int
+) -> None:
+    risk = risk_scoring_agent(INPUT, FakeClient(_with_overall_score(score)), trace)
+
+    assert (risk.overall_score, type(risk.overall_score)) == (expected, int)
 
 
 def test_risk_scoring_agent_valid_reply_writes_ok_trace_entry(

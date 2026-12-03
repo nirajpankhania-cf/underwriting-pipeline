@@ -2,13 +2,14 @@ import ast
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
 from anthropic import AnthropicFoundry
 
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
+from underwriting.llm import Completion, ModelRejected, ModelTimeout, ModelUnavailable, detect_env
 
 pytestmark = pytest.mark.usefixtures("fake_model_name")
 
@@ -23,7 +24,7 @@ SDK_ADAPTERS = {
 }
 
 # What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
-REPLY = {
+REPLY: dict[str, Any] = {
     "id": "msg_fake",
     "type": "message",
     "role": "assistant",
@@ -33,6 +34,10 @@ REPLY = {
     "stop_sequence": None,
     "usage": {"input_tokens": 11, "output_tokens": 5},
 }
+
+# A busy or broken host may answer the next attempt; a refused request never will.
+RETRYABLE_STATUSES = [408, 409, 429, 500, 529]
+REJECTED_STATUSES = [400, 401, 403, 404, 413, 422]
 
 
 def _adapter(handler: Handler) -> FoundryAdapter:
@@ -71,6 +76,14 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+def _reply(body: dict[str, Any]) -> Handler:
+    return lambda request: httpx2.Response(200, json=body)
+
+
+def _status(status: int) -> Handler:
+    return lambda request: httpx2.Response(status, json={"error": "refused"})
+
+
 # ---------- FoundryAdapter ----------
 
 
@@ -83,11 +96,36 @@ def test_foundry_adapter_built_without_its_model_name_raises_naming_the_variable
         _adapter(_refuse)
 
 
+def test_foundry_adapter_default_sdk_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Fake credentials: building the client makes no request.
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "fake")
+    monkeypatch.setenv("ANTHROPIC_FOUNDRY_BASE_URL", "https://fake.invalid")
+    monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)
+
+    assert FoundryAdapter().sdk.max_retries == 0
+
+
 # ---------- FoundryAdapter.complete ----------
 
 
 def test_foundry_adapter_reply_returns_joined_text_with_tokens_plus_model() -> None:
-    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "test-model")
+    expected = Completion("Underwriting", 11, 5, "test-model", stop_reason="end_turn")
+
+    assert _complete(_adapter(_answer([]))) == expected
+
+
+def test_foundry_adapter_reply_with_a_thinking_block_returns_only_the_text() -> None:
+    thinking = {"type": "thinking", "thinking": "Weighing the score.", "signature": "sig"}
+    content = [thinking, {"type": "text", "text": "Underwriting"}]
+
+    assert _complete(_adapter(_reply(REPLY | {"content": content}))).text == "Underwriting"
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"], ids=str)
+def test_foundry_adapter_reply_cut_short_carries_its_stop_reason(stop_reason: str) -> None:
+    adapter = _adapter(_reply(REPLY | {"stop_reason": stop_reason}))
+
+    assert _complete(adapter).stop_reason == stop_reason
 
 
 def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:
@@ -115,14 +153,16 @@ def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
         _complete(_adapter(_refuse))
 
 
-@pytest.mark.parametrize("status", [429, 500, 529, 401], ids=str)
-def test_foundry_adapter_error_status_raises_model_unavailable_naming_the_status(
-    status: int,
-) -> None:
-    adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
+@pytest.mark.parametrize("status", RETRYABLE_STATUSES, ids=str)
+def test_foundry_adapter_retryable_status_raises_model_unavailable(status: int) -> None:
+    with pytest.raises(ModelUnavailable):
+        _complete(_adapter(_status(status)))
 
-    with pytest.raises(ModelUnavailable, match=str(status)):
-        _complete(adapter)
+
+@pytest.mark.parametrize("status", REJECTED_STATUSES, ids=str)
+def test_foundry_adapter_rejected_status_raises_model_rejected(status: int) -> None:
+    with pytest.raises(ModelRejected):
+        _complete(_adapter(_status(status)))
 
 
 # ---------- detect_env ----------

@@ -28,7 +28,22 @@ class ModelTimeout(Exception):
 
 
 class ModelUnavailable(Exception):
-    """The model could not be reached, or answered with an error status."""
+    """The model could not be reached, or answered with a status that may clear, such as 503."""
+
+
+class ModelRejected(Exception):
+    """The host refused the request itself, such as a bad key. Another attempt cannot help."""
+
+
+def status_failure(status: int, message: str) -> ModelRejected | ModelUnavailable:
+    """What an adapter raises for an error status.
+
+    Below 500 the request itself was refused, except a request timeout (408), a conflict (409)
+    or a rate limit (429), which can clear on a later attempt.
+    """
+    if status < 500 and status not in (408, 409, 429):
+        return ModelRejected(message)
+    return ModelUnavailable(message)
 
 
 @dataclass(frozen=True)
@@ -37,10 +52,14 @@ class Completion:
     input_tokens: int
     output_tokens: int
     model: str
+    stop_reason: str | None = None  # "max_tokens" or "refusal" fail the gate
 
 
 class ModelClient(Protocol):
-    """The port every model sits behind. An adapter raises ModelTimeout or ModelUnavailable."""
+    """The port every model sits behind.
+
+    An adapter raises ModelTimeout, ModelUnavailable or ModelRejected.
+    """
 
     @property
     def model(self) -> str: ...  # traced on every attempt, including one that raised
@@ -66,7 +85,10 @@ LLMClient: TypeAlias = ModelClient | FallbackClient
 
 def with_fallback(primary: ModelClient, make_fallback: Callable[[], ModelClient]) -> LLMClient:
     """The primary alone unless UNDERWRITING_FALLBACK=1. The fallback is only built when on."""
-    if os.environ.get("UNDERWRITING_FALLBACK") != "1":
+    flag = os.environ.get("UNDERWRITING_FALLBACK", "")
+    if flag not in ("", "0", "1"):
+        raise ValueError(f"UNDERWRITING_FALLBACK must be 0 or 1, not {flag!r}")
+    if flag != "1":
         return primary
     return FallbackClient(primary, make_fallback())
 
@@ -76,12 +98,13 @@ class InvalidOutput(Exception):
 
 
 class AgentFailure(Exception):
-    """Every attempt failed. The orchestrator turns this into an escalation."""
+    """Every attempt failed, or one was rejected. The orchestrator turns this into an escalation."""
 
-    def __init__(self, attempts: int, error: str) -> None:
+    def __init__(self, attempts: int, error: str, *, rejected: bool = False) -> None:
         super().__init__(f"failed after {attempts} attempts: {error}")
         self.attempts = attempts
         self.error = error
+        self.rejected = rejected  # the host refused the request: no other model is tried
 
 
 @dataclass(frozen=True)
@@ -119,7 +142,8 @@ def call_llm(
 
     A timeout, an unavailable model, or a reply that fails validation is a failed attempt.
     When the last attempt fails, a FallbackClient's second model gets attempts 4 to 6.
-    When those fail too, or there is no fallback, raises AgentFailure.
+    When those fail too, or there is no fallback, raises AgentFailure. A rejected request
+    raises AgentFailure at once: no retry, no wait and no fallback.
     """
 
     def ask(model_client: ModelClient, attempt: int) -> LLMResult[T]:
@@ -142,6 +166,8 @@ def call_llm(
     try:
         return _with_retries(partial(ask, client.primary), first=1, sleep=sleep)
     except AgentFailure as failure:
+        if failure.rejected:
+            raise
         log.warning(
             "llm_fallback",
             failed_model=client.primary.model,
@@ -157,10 +183,11 @@ def _with_retries(ask: Callable[[int], LLMResult[T]], *, first: int, sleep: Slee
     while True:
         try:
             return ask(attempt)
+        except ModelRejected as exc:
+            raise AgentFailure(attempt, _describe(exc), rejected=True) from exc
         except (ModelTimeout, ModelUnavailable, InvalidOutput) as exc:
-            error = f"{type(exc).__name__}: {_first_line(str(exc))}"
             if attempt == last:
-                raise AgentFailure(attempt, error) from exc
+                raise AgentFailure(attempt, _describe(exc)) from exc
             wait = BACKOFF_SECONDS[attempt - first]
             log.warning("llm_retry", attempt=attempt, error=type(exc).__name__, wait_s=wait)
             sleep(wait)
@@ -193,20 +220,57 @@ def _attempt(
             reply = client.complete(
                 system=system, user=user, max_tokens=max_tokens, timeout=timeout
             )
-        except (ModelTimeout, ModelUnavailable) as exc:
+        except (ModelTimeout, ModelUnavailable, ModelRejected) as exc:
             span.status = "timeout" if isinstance(exc, ModelTimeout) else "error"
             raise
         span.input_tokens = reply.input_tokens
         span.output_tokens = reply.output_tokens
         span.output = reply.text
         try:
-            output = output_model.model_validate(json.loads(span.output), context=context)
-        except (json.JSONDecodeError, ValidationError) as exc:
+            output = _parse(reply, output_model, context)
+        except InvalidOutput as exc:
             span.status = "invalid_output"
             log.warning("gate_failed", error=_first_line(str(exc)))
-            raise InvalidOutput(str(exc)) from exc
+            raise
         span.status = "ok"
     return LLMResult(output, span.input_tokens, span.output_tokens)
+
+
+def _parse(reply: Completion, output_model: type[T], context: dict[str, Any] | None) -> T:
+    """The validation gate: a whole reply, not refused, that is JSON fitting the output model.
+
+    One markdown fence around the JSON is dropped; the trace keeps the reply as it came.
+    """
+    if reply.stop_reason == "max_tokens":
+        raise InvalidOutput("reply truncated at max_tokens")
+    if reply.stop_reason == "refusal":
+        raise InvalidOutput("model refused")
+    try:
+        return output_model.model_validate(json.loads(_unfenced(reply.text)), context=context)
+    except json.JSONDecodeError as exc:  # names a position in the reply, never its text
+        raise InvalidOutput(str(exc)) from exc
+    except ValidationError as exc:
+        raise InvalidOutput(_field_errors(exc)) from exc
+
+
+def _field_errors(exc: ValidationError) -> str:
+    """Each failed field's path and message, never its value: a value can be applicant data."""
+    fields = [(".".join(map(str, e["loc"])) or exc.title, e["msg"]) for e in exc.errors()]
+    return "; ".join(f"{path}: {message}" for path, message in fields)
+
+
+def _unfenced(text: str) -> str:
+    """The reply without one ```json or ``` line before it and one ``` line after it."""
+    lines = text.strip().splitlines()
+    if lines[:1] in (["```json"], ["```"]):
+        lines = lines[1:]
+    if lines[-1:] == ["```"]:
+        lines = lines[:-1]
+    return "\n".join(lines)
+
+
+def _describe(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {_first_line(str(exc))}"
 
 
 def _first_line(text: str) -> str:

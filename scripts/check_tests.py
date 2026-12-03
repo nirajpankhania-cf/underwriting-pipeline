@@ -70,7 +70,7 @@ def _check_test(path: Path, fn: ast.FunctionDef) -> list[str]:
 
 
 def _check_file(path: Path) -> list[str]:
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     tree = ast.parse(text)
     found = [f"{path}: module docstring"] if ast.get_docstring(tree) else []
     for node in ast.walk(tree):

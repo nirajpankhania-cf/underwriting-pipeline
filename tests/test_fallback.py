@@ -10,6 +10,7 @@ from conftest import (
     named,
     read_case,
     read_entries,
+    rejected,
     run_pipeline,
     timeout,
 )
@@ -43,6 +44,18 @@ THREE_CONNECTION_ERRORS = (connection_error(), connection_error(), connection_er
 RISK_FAILED = (*COMPLETE_REPLIES[:2], *THREE_TIMEOUTS)
 RISK_RESCUED = (*RISK_FAILED, RECOMMENDATION_REPLY)
 RISK_RETRIED = (*COMPLETE_REPLIES[:2], timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+
+# The fallback answering after one or two failures of its own, and the attempt it answers on.
+FALLBACK_RETRIED = [
+    pytest.param((timeout(), GOOD), 5, id="attempt-5"),
+    pytest.param((timeout(), timeout(), GOOD), 6, id="attempt-6"),
+]
+
+# The primary running out of attempts in each retryable way but a timeout.
+PRIMARY_FAILURES = [
+    pytest.param(("not json", "not json", "not json"), id="invalid-output"),
+    pytest.param(THREE_CONNECTION_ERRORS, id="unavailable"),
+]
 
 Run = tuple[CaseRecord, list[EventDict]]
 
@@ -117,6 +130,17 @@ def test_call_llm_primary_answering_never_calls_the_fallback(
     assert fallback.calls == []
 
 
+def test_call_llm_primary_rejecting_the_request_never_calls_the_fallback(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    fallback = FakeClient(GOOD, model=FALLBACK)
+
+    with pytest.raises(AgentFailure):
+        _ask(FallbackClient(FakeClient(rejected()), fallback), trace, backoff_waits.append)
+
+    assert fallback.calls == []
+
+
 def test_call_llm_fallback_answer_traces_attempt_four_with_the_fallback_model(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
@@ -130,6 +154,46 @@ def test_call_llm_fallback_answer_traces_attempt_four_with_the_fallback_model(
         (3, "timeout", "test-model"),
         (4, "ok", FALLBACK),
     ]
+
+
+@pytest.mark.parametrize(("fallback_replies", "attempt"), FALLBACK_RETRIED)
+def test_call_llm_fallback_answering_on_its_retry_returns_its_answer(
+    trace: StageTrace,
+    backoff_waits: list[float],
+    fallback_replies: tuple[str | Exception, ...],
+    attempt: int,
+) -> None:
+    fallback = FakeClient(*fallback_replies, model=FALLBACK)
+
+    answer = _ask(
+        FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append
+    )
+
+    assert answer == Answer(verdict="approve")
+
+
+@pytest.mark.parametrize(("fallback_replies", "attempt"), FALLBACK_RETRIED)
+def test_call_llm_fallback_answering_on_its_retry_traces_the_ok_attempt_number(
+    trace: StageTrace,
+    backoff_waits: list[float],
+    fallback_replies: tuple[str | Exception, ...],
+    attempt: int,
+) -> None:
+    fallback = FakeClient(*fallback_replies, model=FALLBACK)
+
+    _ask(FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append)
+
+    last = read_trace(trace.path)[-1]
+    assert (last.attempt, last.status, last.model) == (attempt, "ok", FALLBACK)
+
+
+@pytest.mark.parametrize("primary_replies", PRIMARY_FAILURES)
+def test_call_llm_primary_failing_without_a_timeout_returns_the_fallback_answer(
+    trace: StageTrace, backoff_waits: list[float], primary_replies: tuple[str | Exception, ...]
+) -> None:
+    client = FallbackClient(FakeClient(*primary_replies), FakeClient(GOOD, model=FALLBACK))
+
+    assert _ask(client, trace, backoff_waits.append) == Answer(verdict="approve")
 
 
 def test_call_llm_both_failing_traces_attempts_four_to_six_with_the_fallback_model(
@@ -320,14 +384,25 @@ def test_with_fallback_flag_unset_returns_the_primary_without_building_the_fallb
     assert with_fallback(primary, _never_built) is primary
 
 
-@pytest.mark.parametrize("value", ["", "0", "true"], ids=["empty", "zero", "true"])
-def test_with_fallback_flag_not_one_returns_the_primary(
+@pytest.mark.parametrize("value", ["", "0"], ids=["empty", "zero"])
+def test_with_fallback_flag_off_returns_the_primary(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("UNDERWRITING_FALLBACK", value)
     primary = FakeClient()
 
     assert with_fallback(primary, _never_built) is primary
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2", " 1"], ids=["true", "yes", "two", "space"])
+def test_with_fallback_flag_not_zero_or_one_raises_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    # A typo must not quietly turn the fallback off.
+    monkeypatch.setenv("UNDERWRITING_FALLBACK", value)
+
+    with pytest.raises(ValueError, match="UNDERWRITING_FALLBACK"):
+        with_fallback(FakeClient(), _never_built)
 
 
 def test_with_fallback_flag_one_pairs_the_primary_with_the_built_fallback(

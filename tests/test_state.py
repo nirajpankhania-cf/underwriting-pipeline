@@ -311,6 +311,34 @@ def test_case_record_overridden_approve_with_its_reason_accepted() -> None:
     assert referred.decision == "refer"
 
 
+# ---------- CaseRecord sections ----------
+
+SECTIONS = [
+    ("intake", _intake()),
+    ("enrichment", _enrichment()),
+    ("risk", _risk()),
+    ("recommendation", _recommendation()),
+]
+SECTION_IDS = [name for name, _ in SECTIONS]
+
+
+@pytest.mark.parametrize(("section", "value"), SECTIONS, ids=SECTION_IDS)
+def test_case_record_empty_section_assignment_accepted(section: str, value: object) -> None:
+    record = _case()
+
+    setattr(record, section, value)
+
+    assert getattr(record, section) == value
+
+
+@pytest.mark.parametrize(("section", "value"), SECTIONS, ids=SECTION_IDS)
+def test_case_record_written_section_assigned_again_raises(section: str, value: object) -> None:
+    record = _case(**{section: value})
+
+    with pytest.raises(AttributeError):
+        setattr(record, section, value)
+
+
 # ---------- CaseRecord.checked_json ----------
 
 
@@ -332,3 +360,34 @@ def test_checked_json_record_assigned_into_a_breach_raises() -> None:
 def test_case_record_unknown_field_raises() -> None:
     with pytest.raises(ValidationError):
         _case(notes="smuggled")
+
+
+# ---------- CaseRecord.case_id ----------
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["low-risk", "case_001", "7", "a" * 64],
+    ids=["hyphen", "underscore", "one-digit", "64-characters"],
+)
+def test_case_record_file_safe_case_id_accepted(case_id: str) -> None:
+    assert _case(case_id=case_id).case_id == case_id
+
+
+@pytest.mark.parametrize(
+    "case_id",
+    ["../../tmp/x", "a/b", "-starts-with-hyphen", "", "a" * 65, "case 001", "case.json", "zoë"],
+    ids=[
+        "parent-path",
+        "slash",
+        "leading-hyphen",
+        "empty",
+        "65-characters",
+        "space",
+        "dot",
+        "non-ascii",
+    ],
+)
+def test_case_record_case_id_unsafe_as_a_file_name_raises(case_id: str) -> None:
+    with pytest.raises(ValidationError):
+        _case(case_id=case_id)

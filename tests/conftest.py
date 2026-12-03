@@ -10,9 +10,10 @@ given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parse
 files import these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
-text or exception, is used once in order, and every complete() call is recorded in `calls`.
-Its model is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
-timeout() and connection_error() build the port's two failures.
+text, Completion or exception, is used once in order, and every complete() call is recorded
+in `calls`. A Completion is returned as it is, so a test can set its stop_reason. Its model
+is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
+timeout(), connection_error() and rejected() build the port's three failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
 the structlog events. read_entries and read_case read back what the run wrote to disk, and
@@ -40,7 +41,14 @@ from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from underwriting.llm import Completion, LLMClient, ModelTimeout, ModelUnavailable, Sleep
+from underwriting.llm import (
+    Completion,
+    LLMClient,
+    ModelRejected,
+    ModelTimeout,
+    ModelUnavailable,
+    Sleep,
+)
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -160,14 +168,19 @@ def connection_error() -> ModelUnavailable:
     return ModelUnavailable("Connection error.")
 
 
+def rejected() -> ModelRejected:
+    """What an adapter raises when the host refuses the request, such as for an expired key."""
+    return ModelRejected("Error code: 401 - invalid api key")
+
+
 class FakeClient:
-    """Replaces FoundryAdapter in tests. Each reply (text or exception) is used once, in order."""
+    """Replaces FoundryAdapter in tests. Each reply is used once, in order."""
 
     live = False
 
     def __init__(
         self,
-        *replies: str | Exception,
+        *replies: str | Completion | Exception,
         input_tokens: int = 10,
         output_tokens: int = 20,
         model: str | None = None,
@@ -192,6 +205,8 @@ class FakeClient:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, Completion):
+            return reply
         return Completion(reply, self.input_tokens, self.output_tokens, self.model)
 
 
@@ -210,31 +225,38 @@ def make_trace(path: Path) -> StageTrace:
 
 
 def run_pipeline(
-    tmp_path: Path, client: LLMClient, sleep: Sleep
+    tmp_path: Path,
+    client: LLMClient,
+    sleep: Sleep,
+    *,
+    application: dict[str, Any] = APPLICATION,
+    overwrite: bool = False,
 ) -> tuple[CaseRecord, list[EventDict]]:
-    """Run Priya's application through run_case and return the record and the log events."""
+    """Run an application, Priya's by default, through run_case; return the record and events."""
     with capture_logs(processors=[merge_contextvars]) as events:
         record = run_case(
             CASE_ID,
-            APPLICATION,
+            application,
             client,
             cases_dir=tmp_path / "cases",
             traces_dir=tmp_path / "traces",
             sleep=sleep,
+            overwrite=overwrite,
         )
     return record, events
 
 
 def read_entries(tmp_path: Path, step: str | None = None) -> list[dict[str, Any]]:
     """The trace entries run_pipeline wrote, as raw JSON objects, optionally for one step."""
-    lines = (tmp_path / "traces" / f"{CASE_ID}.jsonl").read_text().splitlines()
+    lines = (tmp_path / "traces" / f"{CASE_ID}.jsonl").read_text(encoding="utf-8").splitlines()
     entries = [json.loads(line) for line in lines]
     return [entry for entry in entries if step is None or entry["step"] == step]
 
 
 def read_case(tmp_path: Path) -> CaseRecord:
     """The saved case record, re-validated, so a saved record that breaks a guardrail fails."""
-    return CaseRecord.model_validate_json((tmp_path / "cases" / f"{CASE_ID}.json").read_text())
+    text = (tmp_path / "cases" / f"{CASE_ID}.json").read_text(encoding="utf-8")
+    return CaseRecord.model_validate_json(text)
 
 
 def named(events: list[EventDict], name: str) -> list[EventDict]:
