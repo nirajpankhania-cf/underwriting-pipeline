@@ -215,9 +215,10 @@ def test_call_llm_invalid_reply_traces_output_without_state_writes(
 
 
 def test_call_llm_invalid_reply_traces_gate_error(invalid_entries: list[TraceEntry]) -> None:
-    assert {entry.error for entry in invalid_entries} == {
-        "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
-    }
+    # The error's type is the contract; the rest is the json module's wording.
+    errors = [str(entry.error).partition(":")[0] for entry in invalid_entries]
+
+    assert errors == ["InvalidOutput"] * 3
 
 
 def test_call_llm_three_invalid_replies_bills_every_attempt(

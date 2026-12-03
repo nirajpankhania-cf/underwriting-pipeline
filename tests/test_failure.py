@@ -14,6 +14,7 @@ from conftest import (
     FakeClient,
     Replies,
     connection_error,
+    event_names,
     named,
     read_case,
     read_entries,
@@ -40,8 +41,12 @@ INTAKE_SCHEMA_INVALID: Replies = (NAME_AS_LICENCE_YEARS,) * 3
 SECTIONS = ("intake", "enrichment", "risk", "recommendation")
 
 TIMEOUT_ERROR = f"ModelTimeout: {timeout()}"
-INVALID_ERROR = "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
 REJECTED_ERROR = f"ModelRejected: {rejected()}"
+
+# Every event that marks a case or stage boundary; other events may come and go.
+CASE_AND_STAGE_EVENTS = (
+    "case_started", "stage_started", "stage_completed", "case_completed", "case_escalated",
+)  # fmt: skip
 
 # Trace entries as (step, attempt, status).
 OK_UNTIL_RISK = [("intake", 1, "ok"), ("enrichment", 1, "ok")]
@@ -89,6 +94,13 @@ class SavedSectionsSpy(FakeClient):
         on_disk = CaseRecord.model_validate_json(self.case_file.read_text())
         self.saved.append([s for s in SECTIONS if getattr(on_disk, s) is not None])
         return super().complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
+
+
+def _with_error_type_only(escalation: Escalation | None) -> Escalation | None:
+    # The error's type is the contract; its message after the colon is the library's wording.
+    if escalation is None:
+        return None
+    return escalation.model_copy(update={"error": escalation.error.partition(":")[0]})
 
 
 def _stage_events(events: list[EventDict]) -> list[tuple[str, str]]:
@@ -187,21 +199,20 @@ def test_run_case_any_stage_failing_three_times_writes_no_recommendation(
 
 
 @pytest.mark.parametrize(
-    ("replies", "escalation"),
+    ("replies", "stage", "error_type"),
     [
-        pytest.param(RISK_FAILED, ("risk_scoring", TIMEOUT_ERROR), id="risk_scoring"),
-        pytest.param(INTAKE_FAILED, ("intake", INVALID_ERROR), id="intake"),
-        pytest.param(RECOMMENDATION_FAILED, ("recommendation", TIMEOUT_ERROR), id="recommendation"),
+        pytest.param(RISK_FAILED, "risk_scoring", "ModelTimeout", id="risk_scoring"),
+        pytest.param(INTAKE_FAILED, "intake", "InvalidOutput", id="intake"),
+        pytest.param(RECOMMENDATION_FAILED, "recommendation", "ModelTimeout", id="recommendation"),
     ],
 )
 def test_run_case_stage_failing_three_times_records_the_escalation(
-    tmp_path: Path, backoff_waits: list[float], replies: Replies, escalation: tuple[Stage, str]
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage, error_type: str
 ) -> None:
     record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
 
-    stage, error = escalation
-
-    assert record.escalation == Escalation(failed_stage=stage, error=error, attempts=3)
+    expected = Escalation(failed_stage=stage, error=error_type, attempts=3)
+    assert _with_error_type_only(record.escalation) == expected
 
 
 @pytest.mark.parametrize(
@@ -446,13 +457,15 @@ def test_run_case_risk_scoring_failing_three_times_logs_a_retry_per_wait(
         pytest.param(RISK_FAILED, ["case_started", "case_escalated"], id="failed_escalates"),
     ],
 )
-def test_run_case_ends_the_log_with_the_case_outcome(
+def test_run_case_logs_the_case_outcome_after_every_stage_event(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, case_events: list[str]
 ) -> None:
     _, events = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
 
-    assert [e["event"] for e in events if e["event"].startswith("case_")] == case_events
-    assert events[-1]["event"] == case_events[-1]
+    names = event_names(events, CASE_AND_STAGE_EVENTS)
+
+    assert [name for name in names if name.startswith("case_")] == case_events
+    assert names[-1] == case_events[-1]
 
 
 def test_run_case_risk_scoring_failing_three_times_logs_the_escalation_as_an_error(

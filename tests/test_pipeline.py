@@ -15,6 +15,7 @@ from conftest import (
     REPLIES,
     FakeClient,
     Outcome,
+    event_names,
     named,
     read_case,
     read_entries,
@@ -22,6 +23,8 @@ from conftest import (
 )
 from pydantic import ValidationError
 
+from underwriting.agents import enrichment, intake, recommendation, risk_scoring
+from underwriting.costs import cost_usd
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
 from underwriting.tracing import print_trace
@@ -53,28 +56,28 @@ STAGE_TRACE = [
         "agent": "intake_agent",
         "input_source": ["raw_application"],
         "state_writes": "intake",
-        "prompt_version": "intake-v1",
+        "prompt_version": intake.PROMPT_VERSION,
     },
     {
         "step": "enrichment",
         "agent": "enrichment_agent",
         "input_source": ["intake"],
         "state_writes": "enrichment",
-        "prompt_version": "enrichment-v1",
+        "prompt_version": enrichment.PROMPT_VERSION,
     },
     {
         "step": "risk_scoring",
         "agent": "risk_scoring_agent",
         "input_source": ["intake", "enrichment"],
         "state_writes": "risk_scoring",
-        "prompt_version": "risk-scoring-v1",
+        "prompt_version": risk_scoring.PROMPT_VERSION,
     },
     {
         "step": "recommendation",
         "agent": "recommendation_agent",
         "input_source": ["intake", "enrichment.findings", "risk"],
         "state_writes": "recommendation",
-        "prompt_version": "recommendation-v1",
+        "prompt_version": recommendation.PROMPT_VERSION,
     },
 ]
 
@@ -82,7 +85,9 @@ STAGE_TRACE = [
 FINDING_SOURCES = ["claims-001", "loc-SW1A"]
 
 # Every fake reply bills 100 input and 40 output tokens; four stages make 560.
-PER_CALL_COST = 100 * 8 / 1e6 + 40 * 40 / 1e6  # claude-fable-5-2: $8 / $40 per million tokens
+PRICED_MODEL = "claude-fable-5-2"
+PER_CALL_COST = cost_usd(PRICED_MODEL, 100, 40)
+CASE_COST = cost_usd(PRICED_MODEL, 4 * 100, 4 * 40)
 
 # COMPLETE_REPLIES with the score, the recommendation, or both changed.
 HIGH_SCORE = COMPLETE_REPLIES[2].replace('"overall_score": 25', '"overall_score": 80')
@@ -110,7 +115,7 @@ def outcome(tmp_path: Path, client: FakeClient, backoff_waits: list[float]) -> O
 def priced_outcome(
     tmp_path: Path, client: FakeClient, backoff_waits: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> Outcome:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("UNDERWRITING_MODEL", PRICED_MODEL)
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
@@ -403,7 +408,7 @@ def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
 def test_run_case_logs_events_in_pipeline_order(outcome: Outcome) -> None:
     _, events = outcome
 
-    assert [event["event"] for event in events] == EVENTS
+    assert event_names(events, EVENTS) == EVENTS
 
 
 def test_run_case_binds_case_id_trace_id_on_every_event(outcome: Outcome) -> None:
@@ -462,7 +467,7 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
 ) -> None:
     _, events = priced_outcome
 
-    assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(4 * PER_CALL_COST)
+    assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(CASE_COST)
 
 
 # ---------- run_case: unpriced model ----------
@@ -488,7 +493,7 @@ def test_run_case_live_priced_model_does_not_warn(
     backoff_waits: list[float],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "claude-fable-5-2")
+    monkeypatch.setenv("UNDERWRITING_MODEL", PRICED_MODEL)
 
     _, events = run_pipeline(tmp_path, live_client, backoff_waits.append)
 

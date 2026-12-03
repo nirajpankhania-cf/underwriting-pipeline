@@ -30,7 +30,7 @@ answering(), timing_out, refusing_connection and failing_with() build the handle
 
 The pipeline. run_pipeline runs one case through run_case with a fake client and captures the
 structlog events. read_entries and read_case read back what the run wrote to disk; named
-filters the captured events by name.
+and event_names filter the captured events, so a test can tolerate events it does not name.
 
 Fixtures. `trace` writes to a throwaway file. `backoff_waits` collects the waits a test passes
 as `sleep=backoff_waits.append`, so nothing sleeps. fast_test_isolation runs for every fast
@@ -47,7 +47,7 @@ ANTHROPIC_FOUNDRY_API_KEY is not set.
 import json
 import os
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any, NoReturn
@@ -420,6 +420,12 @@ def read_case(tmp_path: Path) -> CaseRecord:
 
 def named(events: list[EventDict], name: str) -> list[EventDict]:
     return [event for event in events if event["event"] == name]
+
+
+def event_names(events: list[EventDict], wanted: Iterable[str]) -> list[str]:
+    """The names of the events in `wanted`, in the order logged; any other event is ignored."""
+    names = set(wanted)
+    return [event["event"] for event in events if event["event"] in names]
 
 
 # ---------- fixtures ----------

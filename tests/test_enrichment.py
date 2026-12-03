@@ -1,4 +1,6 @@
+import json
 from datetime import date
+from importlib.resources import files
 
 import pytest
 from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make_trace
@@ -15,6 +17,11 @@ NO_RECORDS_REPLY = """{
 }"""
 
 ALL_PROVIDERS = ["claims_history", "credit_band", "location_hazard"]
+
+# The fixture file as JSON, read directly: lineage must carry what the file says.
+FIXTURE = json.loads(
+    (files("underwriting") / "fixtures" / "enrichment.json").read_text(encoding="utf-8")
+)
 
 # Applicant changes that make a provider lose its match, and the providers that still have data.
 PARTIAL_MATCHES = [
@@ -52,11 +59,11 @@ def test_lookup_records_returns_one_record_per_provider() -> None:
 
 
 def test_lookup_records_stamps_fixture_version_on_every_record() -> None:
-    assert {r.fixture_version for r in lookup_records(PRIYA)} == {"2026-12-01"}
+    assert {r.fixture_version for r in lookup_records(PRIYA)} == {FIXTURE["fixture_version"]}
 
 
 def test_lookup_records_stamps_as_of_date_on_every_record() -> None:
-    assert {r.as_of for r in lookup_records(PRIYA)} == {date(2026, 11, 30)}
+    assert {r.as_of for r in lookup_records(PRIYA)} == {date.fromisoformat(FIXTURE["as_of"])}
 
 
 def test_lookup_records_every_record_has_data() -> None:
