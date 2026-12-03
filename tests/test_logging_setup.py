@@ -33,7 +33,8 @@ def _log_one_event(stream: io.StringIO) -> str:
 
 # Outside a terminal, every log line is one JSON object carrying the bound case context.
 def _logged_event() -> dict[str, Any]:
-    return json.loads(_log_one_event(io.StringIO()))
+    event: dict[str, Any] = json.loads(_log_one_event(io.StringIO()))
+    return event
 
 
 # ---------- configure_logging ----------

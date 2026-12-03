@@ -71,7 +71,8 @@ IMPORT_CALLS = {"importlib.import_module", "import_module", "__import__"}
     params=[pytest.param(FOUNDRY, id="foundry"), pytest.param(OPENAI_COMPAT, id="openai_compat")]
 )
 def kit(request: pytest.FixtureRequest) -> _Kit:
-    return request.param
+    chosen: _Kit = request.param
+    return chosen
 
 
 @pytest.fixture
