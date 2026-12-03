@@ -9,18 +9,15 @@ run live as normal.
 """
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-import httpx2
-from anthropic import APITimeoutError
-from anthropic.resources.messages import Messages
-from anthropic.types import Message
 from dotenv import load_dotenv
 
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
+from underwriting.llm import Completion, ModelClient, ModelTimeout
 from underwriting.logging_setup import configure_logging
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, Stage
@@ -36,17 +33,33 @@ SYSTEM_PROMPTS: dict[Stage, str] = {
 }
 
 
+# What FoundryAdapter raises on a real timeout, so an injected one reads the same in the trace.
+TIMEOUT_MESSAGE = (
+    "Request timed out or interrupted. This could be due to a network timeout, dropped"
+    " connection, or request cancellation. See"
+    " https://docs.anthropic.com/en/api/errors#long-requests for more details."
+)
+
+
+@dataclass(frozen=True)
 class TimeoutInjector:
-    """Stands in for client.messages: one agent's calls time out, the rest go to Foundry."""
+    """Wraps a model client: one agent's calls time out, the rest go through."""
 
-    def __init__(self, messages: Messages, system: str) -> None:
-        self.messages = messages
-        self.system = system
+    inner: ModelClient
+    system: str
 
-    def create(self, **kwargs: Any) -> Message:
-        if kwargs["system"] == self.system:
-            raise APITimeoutError(request=httpx2.Request("POST", "https://injected.invalid"))
-        return self.messages.create(**kwargs)
+    @property
+    def model(self) -> str:
+        return self.inner.model
+
+    @property
+    def live(self) -> bool:
+        return self.inner.live
+
+    def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
+        if system == self.system:
+            raise ModelTimeout(TIMEOUT_MESSAGE)
+        return self.inner.complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
 
 
 def main() -> None:
@@ -65,13 +78,9 @@ def main() -> None:
         trace_path.unlink()  # a rerun must not append to the last run's attempts
         print(f"removed the previous trace {trace_path}")
 
-    client = FoundryAdapter()
+    client: ModelClient = FoundryAdapter()
     if args.inject:
-        # messages is a cached_property on the SDK client, so setting it on this instance
-        # replaces it for this run only. The client is still the real AnthropicFoundry.
-        client.sdk.messages = TimeoutInjector(  # pyright: ignore[reportAttributeAccessIssue]
-            client.sdk.messages, SYSTEM_PROMPTS[args.inject]
-        )
+        client = TimeoutInjector(client, SYSTEM_PROMPTS[args.inject])
 
     case = cases[args.case_id]
     record = run_case(

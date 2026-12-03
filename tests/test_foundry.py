@@ -1,5 +1,7 @@
+import ast
 import json
 from collections.abc import Callable
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -11,6 +13,8 @@ from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_
 pytestmark = pytest.mark.usefixtures("fake_model_name")
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
+
+ROOT = Path(__file__).parent.parent
 
 # What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
 REPLY = {
@@ -44,6 +48,13 @@ def _answer(sent: list[httpx2.Request]) -> Handler:
         return httpx2.Response(200, json=REPLY)
 
     return handler
+
+
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    plain = {alias.name for n in ast.walk(tree) if isinstance(n, ast.Import) for alias in n.names}
+    froms = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    return {name.split(".")[0] for name in plain | froms}
 
 
 def _time_out(request: httpx2.Request) -> httpx2.Response:
@@ -91,3 +102,14 @@ def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
 
 def test_detect_env_foundry_adapter_outside_ci_is_local_live() -> None:
     assert detect_env(_adapter(_answer([]))) == "local-live"
+
+
+# ---------- import boundary ----------
+
+
+def test_anthropic_importers_under_src_or_scripts_are_only_foundry_py() -> None:
+    files = sorted(ROOT.glob("src/**/*.py")) + sorted(ROOT.glob("scripts/*.py"))
+
+    importers = [p.relative_to(ROOT) for p in files if "anthropic" in _imported_modules(p)]
+
+    assert importers == [Path("src/underwriting/foundry.py")]
