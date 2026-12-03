@@ -20,10 +20,8 @@ class OpenAICompatAdapter:
             api_key=os.environ["FALLBACK_API_KEY"],
             max_retries=0,
         )
-
-    @property
-    def model(self) -> str:
-        return os.environ["FALLBACK_MODEL"]
+        # Read once, here, so a missing name stops the run before any case is started.
+        self.model = os.environ["FALLBACK_MODEL"]
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         try:

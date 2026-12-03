@@ -60,6 +60,18 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+# ---------- OpenAICompatAdapter ----------
+
+
+def test_openai_compat_adapter_built_without_its_model_name_raises_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FALLBACK_MODEL")
+
+    with pytest.raises(KeyError, match="FALLBACK_MODEL"):
+        _adapter(_refuse)
+
+
 # ---------- OpenAICompatAdapter.complete ----------
 
 

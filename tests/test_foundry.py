@@ -71,6 +71,18 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+# ---------- FoundryAdapter ----------
+
+
+def test_foundry_adapter_built_without_its_model_name_raises_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("UNDERWRITING_MODEL")
+
+    with pytest.raises(KeyError, match="UNDERWRITING_MODEL"):
+        _adapter(_refuse)
+
+
 # ---------- FoundryAdapter.complete ----------
 
 
