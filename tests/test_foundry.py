@@ -68,8 +68,8 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
 # ---------- FoundryAdapter.complete ----------
 
 
-def test_foundry_adapter_reply_returns_joined_text_with_token_counts() -> None:
-    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5)
+def test_foundry_adapter_reply_returns_joined_text_with_tokens_plus_model() -> None:
+    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "test-model")
 
 
 def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:

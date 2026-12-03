@@ -32,4 +32,5 @@ class FoundryAdapter:
         except APIConnectionError as exc:
             raise ModelUnavailable(str(exc)) from exc
         text = "".join(block.text for block in response.content if block.type == "text")
-        return Completion(text, response.usage.input_tokens, response.usage.output_tokens)
+        usage = response.usage
+        return Completion(text, usage.input_tokens, usage.output_tokens, self.model)

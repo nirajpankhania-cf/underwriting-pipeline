@@ -17,6 +17,7 @@ def main() -> None:
         timeout=60.0,
     )
     elapsed_ms = int((time.perf_counter() - start) * 1000)
+    print(f"model: {reply.model}")
     print(f"reply: {reply.text}")
     print(f"input_tokens: {reply.input_tokens}")
     print(f"output_tokens: {reply.output_tokens}")

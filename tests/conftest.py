@@ -171,7 +171,7 @@ class FakeClient:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        return Completion(reply, self.input_tokens, self.output_tokens)
+        return Completion(reply, self.input_tokens, self.output_tokens, self.model)
 
 
 def make_trace(path: Path) -> StageTrace:
