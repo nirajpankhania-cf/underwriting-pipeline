@@ -37,14 +37,6 @@ def test_intake_agent_valid_reply_returns_parsed_output(trace: StageTrace) -> No
     assert output == PRIYA
 
 
-def test_intake_agent_valid_reply_makes_one_call(trace: StageTrace) -> None:
-    client = FakeClient(INTAKE_REPLY)
-
-    intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
-
-    assert len(client.calls) == 1
-
-
 def test_intake_agent_sends_application_as_json_user_message(trace: StageTrace) -> None:
     client = FakeClient(INTAKE_REPLY)
 

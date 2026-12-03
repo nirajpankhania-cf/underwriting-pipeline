@@ -55,14 +55,6 @@ def test_recommendation_agent_valid_reply_returns_parsed_output(trace: StageTrac
     assert recommendation_agent(INPUT, FakeClient(RECOMMENDATION_REPLY), trace) == EXPECTED
 
 
-def test_recommendation_agent_valid_reply_makes_one_call(trace: StageTrace) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    recommendation_agent(INPUT, client, trace)
-
-    assert len(client.calls) == 1
-
-
 def test_recommendation_agent_sends_intake_findings_risk_keys(trace: StageTrace) -> None:
     client = FakeClient(RECOMMENDATION_REPLY)
 

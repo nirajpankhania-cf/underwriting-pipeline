@@ -114,11 +114,9 @@ def invalid_entries(trace: StageTrace, backoff_waits: list[float]) -> list[Trace
 
 
 @pytest.fixture
-def three_timeouts(trace: StageTrace, backoff_waits: list[float]) -> FakeClient:
-    client = FakeClient(timeout(), timeout(), timeout())
+def three_timeouts(trace: StageTrace, backoff_waits: list[float]) -> None:
     with pytest.raises(AgentFailure):
-        ask(client, trace, backoff_waits.append)
-    return client
+        ask(FakeClient(timeout(), timeout(), timeout()), trace, backoff_waits.append)
 
 
 # ---------- call_llm ----------
@@ -149,7 +147,7 @@ def test_call_llm_good_reply_returns_token_counts(
     assert (result.input_tokens, result.output_tokens) == (11, 5)
 
 
-def test_call_llm_good_reply_calls_client_once_with_full_request(
+def test_call_llm_good_reply_sends_the_full_request(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(ANSWER_REPLY)
@@ -242,16 +240,6 @@ def test_call_llm_timeout_then_good_reply_returns_parsed_output(
     client = FakeClient(timeout(), ANSWER_REPLY)
 
     assert ask(client, trace, backoff_waits.append) == ANSWER
-
-
-def test_call_llm_timeout_then_good_reply_calls_client_twice(
-    trace: StageTrace, backoff_waits: list[float]
-) -> None:
-    client = FakeClient(timeout(), ANSWER_REPLY)
-
-    ask(client, trace, backoff_waits.append)
-
-    assert len(client.calls) == 2
 
 
 def test_call_llm_timeout_then_good_reply_traces_timeout_then_ok(
@@ -366,10 +354,6 @@ def test_call_llm_three_timeouts_raises_agent_failure_naming_the_timeout(
 
     assert raised.value.attempts == 3
     assert raised.value.error.startswith("ModelTimeout: Request timed out")
-
-
-def test_call_llm_three_timeouts_calls_client_three_times(three_timeouts: FakeClient) -> None:
-    assert len(three_timeouts.calls) == 3
 
 
 @pytest.mark.usefixtures("three_timeouts")

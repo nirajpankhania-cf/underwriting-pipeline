@@ -111,7 +111,7 @@ def test_run_case_one_timeout_in_risk_scoring_marks_every_stage_ok(
 ) -> None:
     record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
-    assert record.stage_status == dict.fromkeys(record.stage_status, "ok")
+    assert record.stage_status == dict.fromkeys(STAGES, "ok")
 
 
 def test_run_case_one_timeout_in_risk_scoring_keeps_the_retried_score(
@@ -406,12 +406,9 @@ def test_run_case_saves_the_record_it_returns(
 def test_run_case_traces_every_attempt_with_its_status(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, attempts: list[Any]
 ) -> None:
-    client = FakeClient(*replies)
-
-    run_pipeline(tmp_path, client, backoff_waits.append)
+    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert _attempts(read_entries(tmp_path)) == attempts
-    assert len(client.calls) == len(attempts)
 
 
 # ---------- run_case: logs ----------

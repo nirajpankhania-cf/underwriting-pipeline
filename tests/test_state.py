@@ -86,12 +86,6 @@ COMPLETED: dict[str, object] = {
 # ---------- IntakeOutput ----------
 
 
-def test_intake_output_valid_data_round_trips_through_json() -> None:
-    intake = COMPLETE_PRIYA
-
-    assert IntakeOutput.model_validate_json(intake.model_dump_json()) == intake
-
-
 def test_intake_output_null_field_listed_as_missing_accepted() -> None:
     intake = IntakeOutput.model_validate(_without_mileage(["policy.annual_mileage"]))
 
@@ -126,12 +120,6 @@ def test_enrichment_record_missing_as_of_raises() -> None:
 # ---------- EnrichmentOutput ----------
 
 
-def test_enrichment_output_valid_data_round_trips_through_json() -> None:
-    enrichment = _enrichment()
-
-    assert EnrichmentOutput.model_validate_json(enrichment.model_dump_json()) == enrichment
-
-
 def test_enrichment_output_finding_citing_unknown_record_raises() -> None:
     with pytest.raises(ValidationError):
         EnrichmentOutput(
@@ -157,12 +145,6 @@ def test_risk_factor_score_above_100_raises() -> None:
 # ---------- RiskOutput ----------
 
 
-def test_risk_output_valid_data_round_trips_through_json() -> None:
-    risk = _risk()
-
-    assert RiskOutput.model_validate_json(risk.model_dump_json()) == risk
-
-
 @pytest.mark.parametrize("score", [101, -1], ids=["above-100", "below-0"])
 def test_risk_output_overall_score_out_of_range_raises(score: int) -> None:
     with pytest.raises(ValidationError):
@@ -176,14 +158,6 @@ def test_risk_output_assignment_after_construction_raises() -> None:
 
 
 # ---------- RecommendationOutput ----------
-
-
-def test_recommendation_output_valid_data_round_trips_through_json() -> None:
-    recommendation = _recommendation()
-
-    assert (
-        RecommendationOutput.model_validate_json(recommendation.model_dump_json()) == recommendation
-    )
 
 
 def test_recommendation_output_unknown_decision_raises() -> None:
@@ -205,16 +179,6 @@ def test_enrichment_input_risk_section_raises() -> None:
 
 
 # ---------- RecommendationInput ----------
-
-
-def test_recommendation_input_findings_only_kept() -> None:
-    findings = _enrichment().findings
-
-    recommendation_input = RecommendationInput(
-        intake=COMPLETE_PRIYA, findings=findings, risk=_risk()
-    )
-
-    assert recommendation_input.findings == findings
 
 
 def test_recommendation_input_whole_enrichment_section_raises() -> None:

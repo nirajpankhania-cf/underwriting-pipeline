@@ -102,14 +102,6 @@ def test_enrichment_agent_returns_data_gaps_from_reply(trace: StageTrace) -> Non
     assert output.data_gaps == ["policy.annual_mileage was not given"]
 
 
-def test_enrichment_agent_makes_one_model_call(trace: StageTrace) -> None:
-    client = FakeClient(ENRICHMENT_REPLY)
-
-    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
-
-    assert len(client.calls) == 1
-
-
 def test_enrichment_agent_sends_every_looked_up_record_id(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 

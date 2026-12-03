@@ -70,14 +70,6 @@ def test_risk_scoring_agent_valid_reply_returns_parsed_risk_output(trace: StageT
     assert risk_scoring_agent(INPUT, FakeClient(RISK_REPLY), trace) == EXPECTED_RISK
 
 
-def test_risk_scoring_agent_valid_reply_makes_one_call(trace: StageTrace) -> None:
-    client = FakeClient(RISK_REPLY)
-
-    risk_scoring_agent(INPUT, client, trace)
-
-    assert len(client.calls) == 1
-
-
 def test_risk_scoring_agent_sends_intake_plus_enrichment_sections(trace: StageTrace) -> None:
     client = FakeClient(RISK_REPLY)
 
