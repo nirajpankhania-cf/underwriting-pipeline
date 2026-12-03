@@ -44,6 +44,14 @@ ANSWER = Answer(verdict="approve", score=7)  # what GOOD parses to
 # GOOD text that ended for a reason the gate refuses, so only the stop reason can fail it.
 TRUNCATED = Completion(GOOD, 10, 20, "test-model", stop_reason="max_tokens")
 REFUSED = Completion(GOOD, 10, 20, "test-model", stop_reason="refusal")
+# GOOD inside one markdown fence, as models often send it unasked.
+FENCED = [
+    pytest.param(f"```json\n{GOOD}\n```", id="json-fence"),
+    pytest.param(f"```\n{GOOD}\n```", id="bare-fence"),
+    pytest.param(f"\n```json\n{GOOD}\n```\n", id="fence-between-newlines"),
+]
+FENCED_TWICE = f"```json\n```json\n{GOOD}\n```\n```"
+
 CUT_SHORT = [
     pytest.param(TRUNCATED, "InvalidOutput: reply truncated at max_tokens", id="max_tokens"),
     pytest.param(REFUSED, "InvalidOutput: model refused", id="refusal"),
@@ -365,6 +373,30 @@ def test_call_llm_rejected_after_a_timeout_stops_at_attempt_two(
         _ask(FakeClient(timeout(), rejected(), GOOD), trace, backoff_waits.append)
 
     assert raised.value.attempts == 2
+
+
+@pytest.mark.parametrize("reply", FENCED)
+def test_call_llm_fenced_reply_returns_parsed_output(
+    trace: StageTrace, backoff_waits: list[float], reply: str
+) -> None:
+    assert _ask(FakeClient(reply), trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_fenced_reply_traces_the_raw_reply(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    fenced = f"```json\n{GOOD}\n```"
+
+    _ask(FakeClient(fenced), trace, backoff_waits.append)
+
+    assert [entry.output for entry in read_trace(trace.path)] == [fenced]
+
+
+def test_call_llm_reply_fenced_twice_fails_the_gate(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    with pytest.raises(AgentFailure):
+        _ask(FakeClient(FENCED_TWICE, FENCED_TWICE, FENCED_TWICE), trace, backoff_waits.append)
 
 
 @pytest.mark.parametrize(("reply", "error"), CUT_SHORT)

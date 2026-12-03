@@ -36,8 +36,11 @@ class ModelRejected(Exception):
 
 
 def status_failure(status: int, message: str) -> ModelRejected | ModelUnavailable:
-    """What an adapter raises for an error status. Below 500 the request itself was refused,
-    except a request timeout (408), a conflict (409) or a rate limit (429), which can clear."""
+    """What an adapter raises for an error status.
+
+    Below 500 the request itself was refused, except a request timeout (408), a conflict (409)
+    or a rate limit (429), which can clear on a later attempt.
+    """
     if status < 500 and status not in (408, 409, 429):
         return ModelRejected(message)
     return ModelUnavailable(message)
@@ -53,8 +56,10 @@ class Completion:
 
 
 class ModelClient(Protocol):
-    """The port every model sits behind. An adapter raises ModelTimeout, ModelUnavailable or
-    ModelRejected."""
+    """The port every model sits behind.
+
+    An adapter raises ModelTimeout, ModelUnavailable or ModelRejected.
+    """
 
     @property
     def model(self) -> str: ...  # traced on every attempt, including one that raised
@@ -229,15 +234,28 @@ def _attempt(
 
 
 def _parse(reply: Completion, output_model: type[T], context: dict[str, Any] | None) -> T:
-    """The validation gate: a whole reply, not refused, that is JSON fitting the output model."""
+    """The validation gate: a whole reply, not refused, that is JSON fitting the output model.
+
+    One markdown fence around the JSON is dropped; the trace keeps the reply as it came.
+    """
     if reply.stop_reason == "max_tokens":
         raise InvalidOutput("reply truncated at max_tokens")
     if reply.stop_reason == "refusal":
         raise InvalidOutput("model refused")
     try:
-        return output_model.model_validate(json.loads(reply.text), context=context)
+        return output_model.model_validate(json.loads(_unfenced(reply.text)), context=context)
     except (json.JSONDecodeError, ValidationError) as exc:
         raise InvalidOutput(str(exc)) from exc
+
+
+def _unfenced(text: str) -> str:
+    """The reply without one ```json or ``` line before it and one ``` line after it."""
+    lines = text.strip().splitlines()
+    if lines[:1] in (["```json"], ["```"]):
+        lines = lines[1:]
+    if lines[-1:] == ["```"]:
+        lines = lines[:-1]
+    return "\n".join(lines)
 
 
 def _describe(exc: Exception) -> str:
