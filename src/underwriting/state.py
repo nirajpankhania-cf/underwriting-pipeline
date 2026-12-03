@@ -167,6 +167,7 @@ class CaseRecord(BaseModel):
     recommendation: RecommendationOutput | None = None
     decision: Decision | None = None
     escalation: Escalation | None = None
+    fallback_stages: list[Stage] = []  # stages the fallback model answered
 
     @model_validator(mode="after")
     def guardrails(self) -> "CaseRecord":

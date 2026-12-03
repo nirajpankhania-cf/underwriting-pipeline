@@ -1,7 +1,22 @@
+from pathlib import Path
+
 import pytest
-from conftest import FakeClient, connection_error, named, timeout
+from conftest import (
+    ENRICHMENT_REPLY,
+    INTAKE_REPLY,
+    RECOMMENDATION_REPLY,
+    RISK_REPLY,
+    FakeClient,
+    connection_error,
+    named,
+    read_case,
+    read_entries,
+    run_pipeline,
+    timeout,
+)
 from pydantic import BaseModel
 from structlog.testing import capture_logs
+from structlog.typing import EventDict
 
 from underwriting.llm import (
     AgentFailure,
@@ -13,6 +28,7 @@ from underwriting.llm import (
     detect_env,
     with_fallback,
 )
+from underwriting.state import CaseRecord, Escalation
 from underwriting.tracing import StageTrace, read_trace
 
 pytestmark = pytest.mark.usefixtures("fake_model_name")
@@ -21,6 +37,14 @@ GOOD = '{"verdict": "approve"}'
 QWEN = "qwen-test"
 THREE_TIMEOUTS = (timeout(), timeout(), timeout())
 THREE_CONNECTION_ERRORS = (connection_error(), connection_error(), connection_error())
+
+# Primary replies for Priya's case: intake and enrichment answer, risk scoring times out three
+# times. Every stage starts on the primary, so recommendation answers from it after a rescue.
+RISK_FAILED = (INTAKE_REPLY, ENRICHMENT_REPLY, *THREE_TIMEOUTS)
+RISK_RESCUED = (*RISK_FAILED, RECOMMENDATION_REPLY)
+RISK_RETRIED = (INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+
+Run = tuple[CaseRecord, list[EventDict]]
 
 
 class Answer(BaseModel):
@@ -52,6 +76,22 @@ def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
     with pytest.raises(AgentFailure) as raised:
         _ask(client, trace, backoff_waits.append)
     return raised.value
+
+
+@pytest.fixture
+def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
+    # Risk scoring fails three times on the primary, then the fallback answers it.
+    client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=QWEN))
+    return run_pipeline(tmp_path, client, backoff_waits.append)
+
+
+@pytest.fixture
+def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
+    # Risk scoring fails three times on the primary and three more on the fallback.
+    client = FallbackClient(
+        FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=QWEN)
+    )
+    return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
 # ---------- call_llm with a fallback ----------
@@ -128,6 +168,118 @@ def test_call_llm_fallback_logs_one_warning_naming_both_models(
         "warning", "test-model", QWEN,
     )  # fmt: skip
     assert event["error"].startswith("ModelTimeout: Request timed out")
+
+
+# ---------- run_case with a fallback ----------
+
+
+def test_run_case_primary_retried_once_never_uses_the_fallback(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    fallback = FakeClient(model=QWEN)  # no replies: a call would raise
+
+    record, _ = run_pipeline(
+        tmp_path, FallbackClient(FakeClient(*RISK_RETRIED), fallback), backoff_waits.append
+    )
+
+    assert (record.fallback_stages, fallback.calls) == ([], [])
+
+
+def test_run_case_fallback_answering_risk_scoring_completes_the_case(rescued_case: Run) -> None:
+    record, _ = rescued_case
+
+    assert (record.status, record.escalation) == ("completed", None)
+
+
+def test_run_case_fallback_answering_risk_scoring_saves_it_in_fallback_stages(
+    rescued_case: Run, tmp_path: Path
+) -> None:
+    assert read_case(tmp_path).fallback_stages == ["risk_scoring"]
+
+
+def test_run_case_fallback_answering_traces_each_attempt_with_its_model(
+    rescued_case: Run, tmp_path: Path
+) -> None:
+    entries = read_entries(tmp_path, "risk_scoring")
+
+    assert [(e["attempt"], e["status"], e["model"]) for e in entries] == [
+        (1, "timeout", "test-model"),
+        (2, "timeout", "test-model"),
+        (3, "timeout", "test-model"),
+        (4, "ok", QWEN),
+    ]
+
+
+def test_run_case_after_a_fallback_answer_the_next_stage_starts_on_the_primary(
+    rescued_case: Run, tmp_path: Path
+) -> None:
+    entries = read_entries(tmp_path, "recommendation")
+
+    assert [(e["attempt"], e["model"]) for e in entries] == [(1, "test-model")]
+
+
+def test_run_case_fallback_answering_logs_one_llm_fallback_for_the_stage(
+    rescued_case: Run,
+) -> None:
+    _, events = rescued_case
+
+    (event,) = named(events, "llm_fallback")
+
+    assert (event["agent"], event["failed_model"], event["fallback_model"]) == (
+        "risk_scoring_agent", "test-model", QWEN,
+    )  # fmt: skip
+
+
+def test_run_case_both_failing_records_six_attempts_with_the_fallback_error(
+    unrescued_case: Run,
+) -> None:
+    record, _ = unrescued_case
+    expected = Escalation(
+        failed_stage="risk_scoring", error="ModelUnavailable: Connection error.", attempts=6
+    )
+
+    assert record.escalation == expected
+
+
+def test_run_case_both_failing_refers_the_case_without_a_risk_score(unrescued_case: Run) -> None:
+    record, _ = unrescued_case
+
+    assert (record.status, record.decision, record.risk) == ("escalated", "refer", None)
+
+
+def test_run_case_both_failing_skips_the_recommendation_stage(unrescued_case: Run) -> None:
+    record, _ = unrescued_case
+
+    assert (record.stage_status["recommendation"], record.recommendation) == ("skipped", None)
+
+
+def test_run_case_both_failing_traces_six_risk_scoring_attempts(
+    unrescued_case: Run, tmp_path: Path
+) -> None:
+    entries = read_entries(tmp_path, "risk_scoring")
+
+    assert [(e["attempt"], e["model"]) for e in entries] == [
+        (1, "test-model"), (2, "test-model"), (3, "test-model"), (4, QWEN), (5, QWEN), (6, QWEN),
+    ]  # fmt: skip
+
+
+def test_run_case_both_failing_leaves_fallback_stages_empty(
+    unrescued_case: Run, tmp_path: Path
+) -> None:
+    assert read_case(tmp_path).fallback_stages == []
+
+
+def test_run_case_flag_off_escalates_after_three_attempts_without_calling_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    monkeypatch.delenv("UNDERWRITING_FALLBACK", raising=False)
+    fallback = FakeClient(model=QWEN)
+    client = with_fallback(FakeClient(*RISK_FAILED), lambda: fallback)
+
+    record, _ = run_pipeline(tmp_path, client, backoff_waits.append)
+
+    assert record.escalation is not None
+    assert (record.escalation.attempts, fallback.calls) == (3, [])
 
 
 # ---------- with_fallback ----------

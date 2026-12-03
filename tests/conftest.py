@@ -38,7 +38,7 @@ from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, Sleep
+from underwriting.llm import Completion, LLMClient, ModelTimeout, ModelUnavailable, Sleep
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -191,7 +191,7 @@ def make_trace(path: Path) -> StageTrace:
 
 
 def run_pipeline(
-    tmp_path: Path, client: FakeClient, sleep: Sleep
+    tmp_path: Path, client: LLMClient, sleep: Sleep
 ) -> tuple[CaseRecord, list[EventDict]]:
     """Run Priya's application through run_case and return the record and the log events."""
     with capture_logs(processors=[merge_contextvars]) as events:
