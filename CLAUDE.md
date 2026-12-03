@@ -45,7 +45,7 @@ pytest -m slow              # real Foundry calls; local only, costs tokens
 7. **Lineage.** Every enrichment item carries `source`, `record_id`, `fixture_version`, `as_of`.
 8. **Logging.** `structlog` events with key-value fields; `case_id`, `trace_id`, `agent` bound via contextvars. Console renderer in a terminal, JSON otherwise. Never log full inputs or outputs (those belong in the trace).
 9. **Failure (Milestone 6 only).** Retry up to 3 attempts with backoff (1 s, 2 s); with `UNDERWRITING_FALLBACK=1` a fallback model then gets 3 more (attempts 4 to 6, same backoff); then raise `AgentFailure`. The orchestrator catches it, records it on the case, and sets the decision to refer-to-human. Never crash, never invent a risk score, never emit approve/deny after an upstream failure. This last guardrail is code, not prompt.
-10. **Tests.** Default tests use the fake client and make no network calls. Real-model tests are marked `slow` and `eval`, named `test_real_*`, and skip without a Foundry key (the Qwen one, also marked `qwen`, without `QWEN_API_KEY`). Each agent has both. Assert on what must not happen as well as what must.
+10. **Tests.** Default tests use the fake client and make no network calls. Real-model tests are marked `slow` and `eval`, named `test_real_*`, and skip without a Foundry key (the fallback one, also marked `fallback`, without `FALLBACK_API_KEY`). Each agent has both. Assert on what must not happen as well as what must.
 11. **Types.** All functions in `src/` are fully type-annotated; `mypy` must pass.
 12. **Secrets and data.** Never read, print, log, or commit `.env`. All applicant data is synthetic.
 13. **Small and readable.** This code will be screenshotted for a PDF. Keep files short, functions small, names plain. No speculative abstractions.
@@ -57,13 +57,13 @@ pytest -m slow              # real Foundry calls; local only, costs tokens
 docs/DESIGN.md              state decision and budget (Milestone 1, written by Niraj)
 docs/COST_ANALYSIS.md       Part 4 analysis from the three sample traces (Milestone 5)
 src/underwriting/
-  state.py  llm.py  foundry.py  qwen.py  tracing.py  logging_setup.py  pipeline.py
+  state.py  llm.py  foundry.py  openai_compat.py  tracing.py  logging_setup.py  pipeline.py
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
   agents/{intake,enrichment,risk_scoring,recommendation}.py
   fixtures/                 enrichment.json, applications.json (3 mock cases, expected decisions)
 tests/                      conftest.py (shared data, fakes, fixtures), one test file per agent,
                             test_pipeline.py, test_failure.py, test_fallback.py,
-                            test_foundry.py, test_qwen.py
+                            test_foundry.py, test_openai_compat.py
 scripts/                    hello_foundry.py, run_case.py, cost_report.py, check_tests.py
 docs/sample_traces/         the 3 committed traces
 ```

@@ -38,7 +38,7 @@ addopts = "--strict-markers -m 'not slow'"
 markers = [
     "slow: calls a real model (deselected by default; run with -m slow)",
     "eval: costs tokens; skipped when ANTHROPIC_FOUNDRY_API_KEY is not set",
-    "qwen: calls the fallback model instead; skipped when QWEN_API_KEY is not set",
+    "fallback: calls the fallback model instead; skipped when FALLBACK_API_KEY is not set",
 ]
 
 [tool.ruff]

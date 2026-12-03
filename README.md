@@ -4,7 +4,7 @@ A four-agent insurance underwriting pipeline for personal auto, built as a cours
 
 Every model call is written to `traces/<case_id>.jsonl` with its tokens, cost and latency. A stage that fails three times is escalated (six times when the optional fallback model is on): the case is referred to a human and no risk score is invented.
 
-The agents reach the model through a small port, `ModelClient` in `src/underwriting/llm.py`: one `complete` call that returns the text, the token counts and the model name, or raises `ModelTimeout` or `ModelUnavailable`. `FoundryAdapter` in `src/underwriting/foundry.py` implements it and is the only module that imports the `anthropic` SDK. `QwenAdapter` in `src/underwriting/qwen.py` implements it for the optional fallback model and is the only module that imports the `openai` SDK. The tests pass a fake that implements the same port.
+The agents reach the model through a small port, `ModelClient` in `src/underwriting/llm.py`: one `complete` call that returns the text, the token counts and the model name, or raises `ModelTimeout` or `ModelUnavailable`. `FoundryAdapter` in `src/underwriting/foundry.py` implements it and is the only module that imports the `anthropic` SDK. `OpenAICompatAdapter` in `src/underwriting/openai_compat.py` implements it for the optional fallback model and is the only module that imports the `openai` SDK. The tests pass a fake that implements the same port.
 
 The state design is in `docs/DESIGN.md`, the project plan in `docs/PLAN.md`, and the cost analysis of the three sample cases in `docs/COST_ANALYSIS.md`.
 
@@ -55,23 +55,25 @@ Every model call from the named agent times out before it leaves the machine. Th
 
 ## Turn on the fallback model
 
-The fallback is off by default. When it is on, a stage whose three attempts fail gets three more on a second model before the case is referred to a human. The defaults use Qwen under a local Ollama, which costs nothing. With Ollama running and the model pulled (`ollama pull qwen3-coder`), set these in `.env`:
+The fallback is off by default. When it is on, a stage whose three attempts fail gets three more on a second model before the case is referred to a human. The second model can be on any OpenAI-compatible host. The defaults use Gemma on OpenRouter's free tier, which costs nothing. Create a key at https://openrouter.ai/keys and set these in `.env`:
 
 ```
 UNDERWRITING_FALLBACK=1
-QWEN_BASE_URL=http://localhost:11434/v1
-QWEN_API_KEY=ollama
-QWEN_MODEL=qwen3-coder:latest
+FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+FALLBACK_API_KEY=<your OpenRouter key>
+FALLBACK_MODEL=google/gemma-4-31b-it:free
 ```
 
-`QWEN_BASE_URL` is the host's OpenAI-compatible endpoint, `QWEN_API_KEY` its key and `QWEN_MODEL` the model name. Ollama ignores the key, but the client needs a non-empty one. Any OpenAI-compatible host works by changing these three.
+`FALLBACK_BASE_URL` is the host's OpenAI-compatible endpoint, `FALLBACK_API_KEY` its key and `FALLBACK_MODEL` the model name. A model needs a price entry in `src/underwriting/costs.py` for its attempts to show a cost. Free models on OpenRouter have a daily request limit and can be withdrawn.
+
+A local Ollama also works and needs no account: use `http://localhost:11434/v1`, any non-empty key, and the model name from `ollama list`. Its first call after an idle period can take about 30 seconds while the model loads, so that attempt may time out and the retry succeed.
 
 ```
 python scripts/run_case.py --case low-risk --inject-timeout risk_scoring
-pytest -m "slow and qwen"    # one intake call to Qwen alone, no Foundry key needed
+pytest -m "slow and fallback"    # one intake call to the fallback model alone, no Foundry key needed
 ```
 
-The first command makes risk scoring time out three times on Foundry. Qwen then gets attempts 4 to 6. When it answers, the case carries on and the script prints `fallback_stages=['risk_scoring']`. The first call after Ollama has been idle can take about 30 seconds while the model loads, so it may time out once and succeed on the retry.
+The first command makes risk scoring time out three times on Foundry. The fallback model then gets attempts 4 to 6. When it answers, the case carries on and the script prints `fallback_stages=['risk_scoring']`.
 
 ## Print the cost report
 

@@ -6,7 +6,7 @@ import pytest
 from openai import OpenAI
 
 from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
-from underwriting.qwen import QwenAdapter
+from underwriting.openai_compat import OpenAICompatAdapter
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
 
@@ -15,7 +15,7 @@ REPLY = {
     "id": "chatcmpl-fake",
     "object": "chat.completion",
     "created": 0,
-    "model": "qwen-test",
+    "model": "fallback-test",
     "choices": [
         {
             "index": 0,
@@ -28,19 +28,19 @@ REPLY = {
 
 
 @pytest.fixture(autouse=True)
-def qwen_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("QWEN_MODEL", "qwen-test")
+def fallback_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FALLBACK_MODEL", "fallback-test")
     monkeypatch.delenv("CI", raising=False)
 
 
-def _adapter(handler: Handler) -> QwenAdapter:
+def _adapter(handler: Handler) -> OpenAICompatAdapter:
     # A real SDK client whose requests go to `handler` instead of the network.
     http = httpx2.Client(transport=httpx2.MockTransport(handler))
     sdk = OpenAI(api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=http)
-    return QwenAdapter(sdk)
+    return OpenAICompatAdapter(sdk)
 
 
-def _complete(adapter: QwenAdapter) -> Completion:
+def _complete(adapter: OpenAICompatAdapter) -> Completion:
     return adapter.complete(system="sys", user="usr", max_tokens=64, timeout=30.0)
 
 
@@ -60,17 +60,17 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
-# ---------- QwenAdapter.complete ----------
+# ---------- OpenAICompatAdapter.complete ----------
 
 
-def test_qwen_adapter_reply_returns_text_with_tokens_plus_model() -> None:
-    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "qwen-test")
+def test_openai_compat_adapter_reply_returns_text_with_tokens_plus_model() -> None:
+    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "fallback-test")
 
 
-def test_qwen_adapter_sends_the_system_prompt_as_the_first_message() -> None:
+def test_openai_compat_adapter_sends_the_system_prompt_as_the_first_message() -> None:
     sent: list[httpx2.Request] = []
     expected = {
-        "model": "qwen-test",
+        "model": "fallback-test",
         "max_tokens": 64,
         "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "usr"}],
     }
@@ -81,18 +81,18 @@ def test_qwen_adapter_sends_the_system_prompt_as_the_first_message() -> None:
     assert json.loads(request.content) == expected
 
 
-def test_qwen_adapter_timeout_raises_model_timeout() -> None:
+def test_openai_compat_adapter_timeout_raises_model_timeout() -> None:
     with pytest.raises(ModelTimeout):
         _complete(_adapter(_time_out))
 
 
-def test_qwen_adapter_connection_error_raises_model_unavailable() -> None:
+def test_openai_compat_adapter_connection_error_raises_model_unavailable() -> None:
     with pytest.raises(ModelUnavailable):
         _complete(_adapter(_refuse))
 
 
 @pytest.mark.parametrize("status", [429, 500, 404, 401], ids=str)
-def test_qwen_adapter_error_status_raises_model_unavailable_naming_the_status(
+def test_openai_compat_adapter_error_status_raises_model_unavailable_naming_the_status(
     status: int,
 ) -> None:
     adapter = _adapter(lambda request: httpx2.Response(status, json={"error": "refused"}))
@@ -101,7 +101,7 @@ def test_qwen_adapter_error_status_raises_model_unavailable_naming_the_status(
         _complete(adapter)
 
 
-def test_qwen_adapter_reply_without_choices_raises_model_unavailable() -> None:
+def test_openai_compat_adapter_reply_without_choices_raises_model_unavailable() -> None:
     adapter = _adapter(lambda request: httpx2.Response(200, json=REPLY | {"choices": []}))
 
     with pytest.raises(ModelUnavailable, match="no choices"):
@@ -111,5 +111,5 @@ def test_qwen_adapter_reply_without_choices_raises_model_unavailable() -> None:
 # ---------- detect_env ----------
 
 
-def test_detect_env_qwen_adapter_outside_ci_is_local_live() -> None:
+def test_detect_env_openai_compat_adapter_outside_ci_is_local_live() -> None:
     assert detect_env(_adapter(_answer([]))) == "local-live"

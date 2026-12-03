@@ -34,7 +34,7 @@ from underwriting.tracing import StageTrace, read_trace
 pytestmark = pytest.mark.usefixtures("fake_model_name")
 
 GOOD = '{"verdict": "approve"}'
-QWEN = "qwen-test"
+FALLBACK = "fallback-test"
 THREE_TIMEOUTS = (timeout(), timeout(), timeout())
 THREE_CONNECTION_ERRORS = (connection_error(), connection_error(), connection_error())
 
@@ -71,7 +71,7 @@ def _never_built() -> ModelClient:
 @pytest.fixture
 def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
     client = FallbackClient(
-        FakeClient(*THREE_TIMEOUTS), FakeClient(*THREE_CONNECTION_ERRORS, model=QWEN)
+        FakeClient(*THREE_TIMEOUTS), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
     )
     with pytest.raises(AgentFailure) as raised:
         _ask(client, trace, backoff_waits.append)
@@ -81,7 +81,7 @@ def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
 @pytest.fixture
 def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
     # Risk scoring fails three times on the primary, then the fallback answers it.
-    client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=QWEN))
+    client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=FALLBACK))
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
@@ -89,7 +89,7 @@ def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
 def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
     # Risk scoring fails three times on the primary and three more on the fallback.
     client = FallbackClient(
-        FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=QWEN)
+        FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
     )
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
@@ -100,7 +100,7 @@ def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Run:
 def test_call_llm_primary_failing_three_times_returns_the_fallback_answer(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=QWEN))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
 
     assert _ask(client, trace, backoff_waits.append) == Answer(verdict="approve")
 
@@ -108,7 +108,7 @@ def test_call_llm_primary_failing_three_times_returns_the_fallback_answer(
 def test_call_llm_primary_answering_never_calls_the_fallback(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    fallback = FakeClient(model=QWEN)  # no replies: a call would raise
+    fallback = FakeClient(model=FALLBACK)  # no replies: a call would raise
 
     _ask(FallbackClient(FakeClient(timeout(), GOOD), fallback), trace, backoff_waits.append)
 
@@ -118,7 +118,7 @@ def test_call_llm_primary_answering_never_calls_the_fallback(
 def test_call_llm_fallback_answer_traces_attempt_four_with_the_fallback_model(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=QWEN))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
 
     _ask(client, trace, backoff_waits.append)
 
@@ -126,7 +126,7 @@ def test_call_llm_fallback_answer_traces_attempt_four_with_the_fallback_model(
         (1, "timeout", "test-model"),
         (2, "timeout", "test-model"),
         (3, "timeout", "test-model"),
-        (4, "ok", QWEN),
+        (4, "ok", FALLBACK),
     ]
 
 
@@ -136,9 +136,9 @@ def test_call_llm_both_failing_traces_attempts_four_to_six_with_the_fallback_mod
     fallback_entries = read_trace(trace.path)[3:]
 
     assert [(e.attempt, e.status, e.model) for e in fallback_entries] == [
-        (4, "error", QWEN),
-        (5, "error", QWEN),
-        (6, "error", QWEN),
+        (4, "error", FALLBACK),
+        (5, "error", FALLBACK),
+        (6, "error", FALLBACK),
     ]
 
 
@@ -158,14 +158,14 @@ def test_call_llm_both_failing_backs_off_per_model_with_no_wait_before_attempt_f
 def test_call_llm_fallback_logs_one_warning_naming_both_models(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=QWEN))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
 
     with capture_logs() as events:
         _ask(client, trace, backoff_waits.append)
 
     (event,) = named(events, "llm_fallback")
     assert (event["log_level"], event["failed_model"], event["fallback_model"]) == (
-        "warning", "test-model", QWEN,
+        "warning", "test-model", FALLBACK,
     )  # fmt: skip
     assert event["error"].startswith("ModelTimeout: Request timed out")
 
@@ -176,7 +176,7 @@ def test_call_llm_fallback_logs_one_warning_naming_both_models(
 def test_run_case_primary_retried_once_never_uses_the_fallback(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    fallback = FakeClient(model=QWEN)  # no replies: a call would raise
+    fallback = FakeClient(model=FALLBACK)  # no replies: a call would raise
 
     record, _ = run_pipeline(
         tmp_path, FallbackClient(FakeClient(*RISK_RETRIED), fallback), backoff_waits.append
@@ -206,7 +206,7 @@ def test_run_case_fallback_answering_traces_each_attempt_with_its_model(
         (1, "timeout", "test-model"),
         (2, "timeout", "test-model"),
         (3, "timeout", "test-model"),
-        (4, "ok", QWEN),
+        (4, "ok", FALLBACK),
     ]
 
 
@@ -226,7 +226,7 @@ def test_run_case_fallback_answering_logs_one_llm_fallback_for_the_stage(
     (event,) = named(events, "llm_fallback")
 
     assert (event["agent"], event["failed_model"], event["fallback_model"]) == (
-        "risk_scoring_agent", "test-model", QWEN,
+        "risk_scoring_agent", "test-model", FALLBACK,
     )  # fmt: skip
 
 
@@ -259,7 +259,8 @@ def test_run_case_both_failing_traces_six_risk_scoring_attempts(
     entries = read_entries(tmp_path, "risk_scoring")
 
     assert [(e["attempt"], e["model"]) for e in entries] == [
-        (1, "test-model"), (2, "test-model"), (3, "test-model"), (4, QWEN), (5, QWEN), (6, QWEN),
+        (1, "test-model"), (2, "test-model"), (3, "test-model"),
+        (4, FALLBACK), (5, FALLBACK), (6, FALLBACK),
     ]  # fmt: skip
 
 
@@ -273,7 +274,7 @@ def test_run_case_flag_off_escalates_after_three_attempts_without_calling_the_fa
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backoff_waits: list[float]
 ) -> None:
     monkeypatch.delenv("UNDERWRITING_FALLBACK", raising=False)
-    fallback = FakeClient(model=QWEN)
+    fallback = FakeClient(model=FALLBACK)
     client = with_fallback(FakeClient(*RISK_FAILED), lambda: fallback)
 
     record, _ = run_pipeline(tmp_path, client, backoff_waits.append)
@@ -308,7 +309,7 @@ def test_with_fallback_flag_one_pairs_the_primary_with_the_built_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("UNDERWRITING_FALLBACK", "1")
-    primary, fallback = FakeClient(), FakeClient(model=QWEN)
+    primary, fallback = FakeClient(), FakeClient(model=FALLBACK)
 
     assert with_fallback(primary, lambda: fallback) == FallbackClient(primary, fallback)
 
@@ -317,7 +318,7 @@ def test_with_fallback_flag_one_pairs_the_primary_with_the_built_fallback(
 
 
 def test_detect_env_fallback_client_follows_the_primary() -> None:
-    live = FakeClient(model=QWEN)
+    live = FakeClient(model=FALLBACK)
     live.live = True
 
     assert detect_env(FallbackClient(FakeClient(), live)) == "local-fake"

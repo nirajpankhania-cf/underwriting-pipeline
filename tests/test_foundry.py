@@ -19,7 +19,7 @@ ROOT = Path(__file__).parent.parent
 # Each model SDK may be imported by its own adapter and nothing else.
 SDK_ADAPTERS = {
     "anthropic": "src/underwriting/foundry.py",
-    "openai": "src/underwriting/qwen.py",
+    "openai": "src/underwriting/openai_compat.py",
 }
 
 # What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.

@@ -7,8 +7,8 @@ With --inject-timeout, every model call made by that one agent times out before 
 machine, so the terminal shows the retries, the backoff and the escalation. The other agents
 run live as normal.
 
-With UNDERWRITING_FALLBACK=1 in the environment, the Qwen model from QWEN_BASE_URL and
-QWEN_MODEL gets three attempts of its own before a stage escalates. Injected timeouts hit
+With UNDERWRITING_FALLBACK=1 in the environment, the model named by FALLBACK_BASE_URL and
+FALLBACK_MODEL gets three attempts of its own before a stage escalates. Injected timeouts hit
 only the primary, so --inject-timeout shows the fallback answering.
 """
 
@@ -23,8 +23,8 @@ from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
 from underwriting.llm import Completion, ModelClient, ModelTimeout, with_fallback
 from underwriting.logging_setup import configure_logging
+from underwriting.openai_compat import OpenAICompatAdapter
 from underwriting.pipeline import run_case
-from underwriting.qwen import QwenAdapter
 from underwriting.state import STAGES, Stage
 from underwriting.tracing import print_trace
 
@@ -78,7 +78,7 @@ def main() -> None:
     primary: ModelClient = FoundryAdapter()
     if args.inject:
         primary = TimeoutInjector(primary, SYSTEM_PROMPTS[args.inject])
-    client = with_fallback(primary, QwenAdapter)
+    client = with_fallback(primary, OpenAICompatAdapter)
 
     case = cases[args.case_id]
     record = run_case(

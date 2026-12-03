@@ -1,4 +1,7 @@
-"""Qwen on any OpenAI-compatible host behind the model port. The only module that imports openai."""
+"""The fallback model on any OpenAI-compatible host, behind the model port.
+
+The only module that imports openai.
+"""
 
 import os
 
@@ -7,18 +10,20 @@ from openai import APIError, APITimeoutError, OpenAI
 from underwriting.llm import Completion, ModelTimeout, ModelUnavailable
 
 
-class QwenAdapter:
+class OpenAICompatAdapter:
     live = True
 
     def __init__(self, sdk: OpenAI | None = None) -> None:
         # The SDK never retries; call_llm owns retries and backoff.
         self.sdk = sdk or OpenAI(
-            base_url=os.environ["QWEN_BASE_URL"], api_key=os.environ["QWEN_API_KEY"], max_retries=0
+            base_url=os.environ["FALLBACK_BASE_URL"],
+            api_key=os.environ["FALLBACK_API_KEY"],
+            max_retries=0,
         )
 
     @property
     def model(self) -> str:
-        return os.environ["QWEN_MODEL"]
+        return os.environ["FALLBACK_MODEL"]
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         try:
