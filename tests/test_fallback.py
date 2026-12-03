@@ -2,8 +2,7 @@ from pathlib import Path
 
 import pytest
 from conftest import (
-    ENRICHMENT_REPLY,
-    INTAKE_REPLY,
+    COMPLETE_REPLIES,
     RECOMMENDATION_REPLY,
     RISK_REPLY,
     FakeClient,
@@ -38,11 +37,12 @@ FALLBACK = "fallback-test"
 THREE_TIMEOUTS = (timeout(), timeout(), timeout())
 THREE_CONNECTION_ERRORS = (connection_error(), connection_error(), connection_error())
 
-# Primary replies for Priya's case: intake and enrichment answer, risk scoring times out three
-# times. Every stage starts on the primary, so recommendation answers from it after a rescue.
-RISK_FAILED = (INTAKE_REPLY, ENRICHMENT_REPLY, *THREE_TIMEOUTS)
+# Primary replies for Priya's complete case, which is approved when the primary answers every
+# stage: intake and enrichment answer, risk scoring times out three times. Every stage starts
+# on the primary, so recommendation answers from it after a rescue.
+RISK_FAILED = (*COMPLETE_REPLIES[:2], *THREE_TIMEOUTS)
 RISK_RESCUED = (*RISK_FAILED, RECOMMENDATION_REPLY)
-RISK_RETRIED = (INTAKE_REPLY, ENRICHMENT_REPLY, timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+RISK_RETRIED = (*COMPLETE_REPLIES[:2], timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
 
 Run = tuple[CaseRecord, list[EventDict]]
 
@@ -187,10 +187,33 @@ def test_run_case_primary_retried_once_never_uses_the_fallback(
     assert (record.fallback_stages, fallback.calls) == ([], [])
 
 
+def test_run_case_primary_retried_once_approves_the_case(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    fallback = FakeClient(model=FALLBACK)
+
+    record, _ = run_pipeline(
+        tmp_path, FallbackClient(FakeClient(*RISK_RETRIED), fallback), backoff_waits.append
+    )
+
+    assert record.decision == "approve"
+
+
 def test_run_case_fallback_answering_risk_scoring_completes_the_case(rescued_case: Run) -> None:
     record, _ = rescued_case
 
     assert (record.status, record.escalation) == ("completed", None)
+
+
+def test_run_case_fallback_answering_risk_scoring_refers_the_recommended_approve(
+    rescued_case: Run,
+) -> None:
+    record, _ = rescued_case
+
+    assert (record.decision, record.decision_overrides) == (
+        "refer",
+        ["a fallback model answered: risk_scoring"],
+    )
 
 
 def test_run_case_fallback_answering_risk_scoring_saves_it_in_fallback_stages(

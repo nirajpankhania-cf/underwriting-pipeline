@@ -34,13 +34,6 @@ INTAKE = IntakeOutput(
     missing_fields=[],
 )
 
-INCOMPLETE_INTAKE = IntakeOutput(
-    applicant=INTAKE.applicant,
-    vehicle=INTAKE.vehicle,
-    policy=PolicyRequest(coverage="comprehensive", annual_mileage=None),
-    missing_fields=["policy.annual_mileage"],
-)
-
 FINDINGS = [
     Finding(text="No claims in the last five years.", source_ids=["claims-001"]),
     Finding(text="Medium theft rate for the SW1A area.", source_ids=["loc-SW1A", "claims-001"]),
@@ -56,7 +49,6 @@ RISK = RiskOutput(
 )
 
 INPUT = RecommendationInput(intake=INTAKE, findings=FINDINGS, risk=RISK)
-INCOMPLETE_INPUT = RecommendationInput(intake=INCOMPLETE_INTAKE, findings=FINDINGS, risk=RISK)
 
 # The record ids the findings cite, unique, in first-seen order.
 CITED_IDS = ["claims-001", "loc-SW1A"]
@@ -65,16 +57,6 @@ EXPECTED = RecommendationOutput(
     decision="approve",
     reasons=["No claims in five years.", "The overall risk score of 25 is low."],
     conditions=["Vehicle kept in a locked garage overnight."],
-)
-
-# What the code guardrail turns EXPECTED into when a required field is missing.
-REFERRED = RecommendationOutput(
-    decision="refer",
-    reasons=[
-        *EXPECTED.reasons,
-        "Referred because required fields are missing: policy.annual_mileage.",
-    ],
-    conditions=EXPECTED.conditions,
 )
 
 INVALID_REPLIES = [
@@ -156,16 +138,6 @@ def test_recommendation_agent_three_invalid_replies_raises_agent_failure(
 
     with pytest.raises(AgentFailure):
         recommendation_agent(INPUT, client, trace, sleep=backoff_waits.append)
-
-
-def test_recommendation_agent_missing_field_refers_with_the_field_named(
-    fake_model_name: None, trace: StageTrace
-) -> None:
-    client = FakeClient(RECOMMENDATION_REPLY)
-
-    output = recommendation_agent(INCOMPLETE_INPUT, client, trace)
-
-    assert output == REFERRED
 
 
 def test_recommendation_agent_valid_reply_traces_ok_with_no_error(

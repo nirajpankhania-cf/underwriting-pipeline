@@ -168,6 +168,7 @@ class CaseRecord(BaseModel):
     risk: RiskOutput | None = None
     recommendation: RecommendationOutput | None = None
     decision: Decision | None = None
+    decision_overrides: list[str] = []  # why decision is refer when the recommendation is not
     escalation: Escalation | None = None
     fallback_stages: list[Stage] = []  # stages the fallback model answered
 

@@ -4,9 +4,10 @@ Data. One applicant, Priya Shah, runs through every fast test. APPLICATION is he
 application, INTAKE_REPLY the canned intake answer and PRIYA the IntakeOutput it parses to.
 ENRICHMENT_REPLY, RISK_REPLY and RECOMMENDATION_REPLY are the canned answers of the later
 agents for her, and EXPECTED_RISK is what RISK_REPLY parses to. The intake reply reports
-policy.annual_mileage as missing, so the recommendation agent's own guardrail turns the canned
-"approve" into "refer" whenever the four replies run through the pipeline. Test files import
-these by name and keep file-local data at their own top.
+policy.annual_mileage as missing, so the decision rule turns the canned "approve" into "refer"
+whenever REPLIES runs through the pipeline. COMPLETE_REPLIES is the same case with the mileage
+given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parsed intake. Test
+files import these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
 text or exception, is used once in order, and every complete() call is recorded in `calls`.
@@ -130,6 +131,23 @@ RECOMMENDATION_REPLY = """{
 
 # One canned reply per stage, in pipeline order.
 REPLIES = (INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, RECOMMENDATION_REPLY)
+
+# The same case with nothing missing: the canned approve on a score of 25 stands.
+COMPLETE_INTAKE_REPLY = INTAKE_REPLY.replace('"annual_mileage": null', '"annual_mileage": 8000')
+COMPLETE_INTAKE_REPLY = COMPLETE_INTAKE_REPLY.replace('["policy.annual_mileage"]', "[]")
+GAPLESS_ENRICHMENT_REPLY = ENRICHMENT_REPLY.replace('["policy.annual_mileage was not given"]', "[]")
+COMPLETE_REPLIES = (
+    COMPLETE_INTAKE_REPLY,
+    GAPLESS_ENRICHMENT_REPLY,
+    RISK_REPLY,
+    RECOMMENDATION_REPLY,
+)
+COMPLETE_PRIYA = IntakeOutput(
+    applicant=PRIYA.applicant,
+    vehicle=PRIYA.vehicle,
+    policy=PolicyRequest(coverage="comprehensive", annual_mileage=8000),
+    missing_fields=[],
+)
 
 
 def timeout() -> ModelTimeout:

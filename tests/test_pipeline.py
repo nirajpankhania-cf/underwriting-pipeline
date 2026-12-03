@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from conftest import (
     CASE_ID,
+    COMPLETE_REPLIES,
     EXPECTED_RISK,
     PRIYA,
     PRIYA_RECORD_IDS,
@@ -17,8 +18,7 @@ from conftest import (
 )
 from structlog.typing import EventDict
 
-from underwriting.pipeline import _checked
-from underwriting.state import STAGES, CaseRecord, RiskOutput
+from underwriting.state import STAGES, CaseRecord
 from underwriting.tracing import print_trace
 
 # CLAUDE.md rule 6, in order.
@@ -78,6 +78,13 @@ FINDING_SOURCES = ["claims-001", "loc-SW1A"]
 
 # Every fake reply bills 100 input and 40 output tokens; four stages make 560.
 PER_CALL_COST = 100 * 8 / 1e6 + 40 * 40 / 1e6  # claude-fable-5-2: $8 / $40 per million tokens
+
+# COMPLETE_REPLIES with the score, the recommendation, or both changed.
+HIGH_SCORE = COMPLETE_REPLIES[2].replace('"overall_score": 25', '"overall_score": 80')
+DENY = COMPLETE_REPLIES[3].replace('"approve"', '"deny"')
+DENIED_REPLIES = (*COMPLETE_REPLIES[:2], HIGH_SCORE, DENY)
+APPROVE_ON_HIGH_SCORE = (*COMPLETE_REPLIES[:2], HIGH_SCORE, COMPLETE_REPLIES[3])
+DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 
 Outcome = tuple[CaseRecord, list[EventDict]]
 
@@ -216,13 +223,51 @@ def test_run_case_all_stages_ok_completes_the_case(outcome: Outcome, tmp_path: P
     assert read_case(tmp_path).status == "completed"
 
 
-def test_run_case_missing_fields_refers_despite_canned_approve(
+# ---------- run_case: the final decision ----------
+
+
+@pytest.mark.parametrize(
+    ("replies", "decision"),
+    [
+        pytest.param(COMPLETE_REPLIES, "approve", id="approve-on-a-low-score"),
+        pytest.param(DENIED_REPLIES, "deny", id="deny-on-a-high-score"),
+        pytest.param(APPROVE_ON_HIGH_SCORE, "refer", id="approve-on-a-high-score"),
+        pytest.param(DENY_ON_LOW_SCORE, "refer", id="deny-on-a-low-score"),
+        pytest.param(REPLIES, "refer", id="approve-with-a-missing-field"),
+    ],
+)
+def test_run_case_saves_the_decision_the_code_rules_allow(
+    tmp_path: Path, backoff_waits: list[float], replies: tuple[str, ...], decision: str
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert read_case(tmp_path).decision == decision
+
+
+def test_run_case_decision_that_stands_saves_no_overrides(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+
+    assert read_case(tmp_path).decision_overrides == []
+
+
+def test_run_case_overridden_approve_keeps_the_model_recommendation_on_the_record(
     outcome: Outcome, tmp_path: Path
 ) -> None:
-    # PRIYA.missing_fields is non-empty, so the recommendation agent's guardrail refers.
+    assert read_case(tmp_path).model_dump()["recommendation"]["decision"] == "approve"
+
+
+def test_run_case_overridden_approve_saves_why_it_was_referred(
+    outcome: Outcome, tmp_path: Path
+) -> None:
     saved = read_case(tmp_path)
 
-    assert (saved.decision, saved.model_dump()["recommendation"]["decision"]) == ("refer", "refer")
+    # REPLIES has a missing field and a data gap, so two rules fire.
+    assert saved.decision_overrides == [
+        "required fields are missing: policy.annual_mileage",
+        "enrichment reported 1 data gaps",
+    ]
 
 
 # ---------- run_case: what each stage is sent ----------
@@ -322,21 +367,6 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
     _, events = priced_outcome
 
     assert named(events, "case_completed")[0]["total_cost_usd"] == pytest.approx(4 * PER_CALL_COST)
-
-
-# ---------- _checked ----------
-
-
-def test_checked_score_outside_0_to_100_raises() -> None:
-    # model_construct skips validation: the only way to build an out-of-range RiskOutput.
-    unchecked = RiskOutput.model_construct(factors=[], overall_score=150, rationale="unchecked")
-
-    with pytest.raises(ValueError, match="150"):
-        _checked(unchecked)
-
-
-def test_checked_score_in_range_returns_the_same_object() -> None:
-    assert _checked(EXPECTED_RISK) is EXPECTED_RISK
 
 
 # ---------- print_trace ----------

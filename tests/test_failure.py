@@ -3,10 +3,9 @@ from typing import Any
 
 import pytest
 from conftest import (
-    ENRICHMENT_REPLY,
+    COMPLETE_PRIYA,
+    COMPLETE_REPLIES,
     EXPECTED_RISK,
-    INTAKE_REPLY,
-    PRIYA,
     RECOMMENDATION_REPLY,
     RISK_REPLY,
     FakeClient,
@@ -22,8 +21,9 @@ from underwriting.state import Escalation, Stage
 
 Replies = tuple[str | Exception, ...]
 
-# Scripted replies, one per model call. A timeout is one failed attempt.
-OK_TO_RISK: Replies = (INTAKE_REPLY, ENRICHMENT_REPLY)
+# Scripted replies, one per model call. A timeout is one failed attempt. The case is complete,
+# so it is approved when every stage answers and a refer below can only come from the failure.
+OK_TO_RISK: Replies = COMPLETE_REPLIES[:2]
 RISK_RETRIED: Replies = OK_TO_RISK + (timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
 RISK_FAILED: Replies = OK_TO_RISK + (timeout(), timeout(), timeout())
 INTAKE_FAILED: Replies = ("not json", "not json", "not json")
@@ -90,13 +90,12 @@ def test_run_case_one_timeout_in_risk_scoring_keeps_the_retried_score(
     assert record.risk == EXPECTED_RISK
 
 
-def test_run_case_one_timeout_in_risk_scoring_copies_the_recommended_decision(
+def test_run_case_one_timeout_in_risk_scoring_still_approves_the_case(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
     record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
-    assert record.recommendation is not None
-    assert record.decision == record.recommendation.decision
+    assert record.decision == "approve"
 
 
 def test_run_case_one_timeout_in_risk_scoring_waits_once_before_the_retry(
@@ -208,7 +207,7 @@ def test_run_case_stage_failing_three_times_leaves_its_section_onward_empty(
 @pytest.mark.parametrize(
     ("replies", "section", "kept"),
     [
-        pytest.param(RISK_FAILED, "intake", PRIYA, id="risk_scoring_keeps_intake"),
+        pytest.param(RISK_FAILED, "intake", COMPLETE_PRIYA, id="risk_scoring_keeps_intake"),
         pytest.param(RECOMMENDATION_FAILED, "risk", EXPECTED_RISK, id="recommendation_keeps_risk"),
     ],
 )
