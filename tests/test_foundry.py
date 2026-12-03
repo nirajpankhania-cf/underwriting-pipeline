@@ -1,0 +1,86 @@
+import json
+from collections.abc import Callable
+
+import httpx2
+import pytest
+from anthropic import AnthropicFoundry
+
+from underwriting.foundry import FoundryAdapter
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable
+
+pytestmark = pytest.mark.usefixtures("fake_model_name")
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+# What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
+REPLY = {
+    "id": "msg_fake",
+    "type": "message",
+    "role": "assistant",
+    "model": "test-model",
+    "content": [{"type": "text", "text": "Under"}, {"type": "text", "text": "writing"}],
+    "stop_reason": "end_turn",
+    "stop_sequence": None,
+    "usage": {"input_tokens": 11, "output_tokens": 5},
+}
+
+
+def _adapter(handler: Handler) -> FoundryAdapter:
+    # A real SDK client whose requests go to `handler` instead of the network.
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    sdk = AnthropicFoundry(
+        api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=http
+    )
+    return FoundryAdapter(sdk)
+
+
+def _complete(adapter: FoundryAdapter) -> Completion:
+    return adapter.complete(system="sys", user="usr", max_tokens=64, timeout=30.0)
+
+
+def _answer(sent: list[httpx2.Request]) -> Handler:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(200, json=REPLY)
+
+    return handler
+
+
+def _time_out(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _refuse(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("refused", request=request)
+
+
+# ---------- FoundryAdapter.complete ----------
+
+
+def test_foundry_adapter_reply_returns_joined_text_with_token_counts() -> None:
+    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5)
+
+
+def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:
+    sent: list[httpx2.Request] = []
+    expected = {
+        "model": "test-model",
+        "max_tokens": 64,
+        "system": "sys",
+        "messages": [{"role": "user", "content": "usr"}],
+    }
+
+    _complete(_adapter(_answer(sent)))
+
+    (request,) = sent
+    assert json.loads(request.content) == expected
+
+
+def test_foundry_adapter_timeout_raises_model_timeout_with_the_sdk_message() -> None:
+    with pytest.raises(ModelTimeout, match="^Request timed out"):
+        _complete(_adapter(_time_out))
+
+
+def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
+    with pytest.raises(ModelUnavailable, match="^Connection error.$"):
+        _complete(_adapter(_refuse))

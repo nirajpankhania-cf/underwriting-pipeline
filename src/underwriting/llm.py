@@ -48,6 +48,35 @@ class _ClientWithMessages(Protocol):
 LLMClient: TypeAlias = AnthropicFoundry | _ClientWithMessages
 
 
+class ModelTimeout(Exception):
+    """The call exceeded its timeout."""
+
+
+class ModelUnavailable(Exception):
+    """The connection to the model failed."""
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+class ModelClient(Protocol):
+    """The port every model sits behind. An adapter raises ModelTimeout or ModelUnavailable."""
+
+    @property
+    def model(self) -> str: ...  # traced on every attempt, including one that raised
+
+    @property
+    def live(self) -> bool: ...  # True when calls leave the machine
+
+    def complete(
+        self, *, system: str, user: str, max_tokens: int, timeout: float
+    ) -> Completion: ...
+
+
 class InvalidOutput(Exception):
     """The reply was not JSON, or the JSON did not fit the output model."""
 
