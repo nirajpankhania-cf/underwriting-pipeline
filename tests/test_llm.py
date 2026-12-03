@@ -137,13 +137,7 @@ def test_call_llm_good_reply_calls_client_once_with_full_request(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(GOOD)
-    expected = {
-        "model": "test-model",
-        "max_tokens": 64,
-        "system": "sys",
-        "messages": [{"role": "user", "content": "usr"}],
-        "timeout": 30.0,
-    }
+    expected = {"system": "sys", "user": "usr", "max_tokens": 64, "timeout": 30.0}
 
     _ask(client, trace, backoff_waits.append)
 
@@ -264,7 +258,7 @@ def test_call_llm_timeout_traces_error_with_exception_name(
 
     first, _ = read_trace(trace.path)
 
-    assert str(first.error).startswith("APITimeoutError: Request timed out")
+    assert str(first.error).startswith("ModelTimeout: Request timed out")
 
 
 def test_call_llm_timeout_then_good_reply_waits_once(
@@ -290,7 +284,7 @@ def test_call_llm_connection_error_then_good_reply_traces_error_then_ok(
 
     traced = [(entry.status, entry.error) for entry in read_trace(trace.path)]
 
-    assert traced == [("error", "APIConnectionError: Connection error."), ("ok", None)]
+    assert traced == [("error", "ModelUnavailable: Connection error."), ("ok", None)]
 
 
 def test_call_llm_three_timeouts_raises_agent_failure_naming_the_timeout(
@@ -300,7 +294,7 @@ def test_call_llm_three_timeouts_raises_agent_failure_naming_the_timeout(
         _ask(FakeClient(timeout(), timeout(), timeout()), trace, backoff_waits.append)
 
     assert raised.value.attempts == 3
-    assert raised.value.error.startswith("APITimeoutError: Request timed out")
+    assert raised.value.error.startswith("ModelTimeout: Request timed out")
 
 
 def test_call_llm_three_timeouts_calls_client_three_times(three_timeouts: FakeClient) -> None:

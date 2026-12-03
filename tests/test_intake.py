@@ -1,10 +1,10 @@
 import json
 
 import pytest
-from anthropic import AnthropicFoundry
 from conftest import APPLICATION, INTAKE_REPLY, PRIYA, FakeClient, make_trace
 
 from underwriting.agents.intake import intake_agent
+from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import IntakeInput, IntakeOutput
 from underwriting.tracing import StageTrace
@@ -18,7 +18,7 @@ INVALID_REPLIES = {
 @pytest.fixture(scope="module")
 def real_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
     # One real call per module; the slow tests below each read one fact from it.
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     trace = make_trace(tmp_path_factory.mktemp("trace") / "intake.jsonl")
     return intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
@@ -51,7 +51,7 @@ def test_intake_agent_sends_application_as_json_user_message(
 
     intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
 
-    assert client.calls[0]["messages"] == [{"role": "user", "content": json.dumps(APPLICATION)}]
+    assert client.calls[0]["user"] == json.dumps(APPLICATION)
 
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES.values(), ids=INVALID_REPLIES.keys())

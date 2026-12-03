@@ -32,7 +32,7 @@ RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(),
 STAGES = ("intake", "enrichment", "risk_scoring", "recommendation")
 SECTIONS = ("intake", "enrichment", "risk", "recommendation")
 
-TIMEOUT_ERROR = f"APITimeoutError: {timeout()}"
+TIMEOUT_ERROR = f"ModelTimeout: {timeout()}"
 INVALID_ERROR = "InvalidOutput: Expecting value: line 1 column 1 (char 0)"
 
 # Trace entries as (step, attempt, status).
@@ -297,7 +297,7 @@ def test_run_case_one_timeout_in_risk_scoring_logs_one_retry(
     (retry,) = named(events, "llm_retry")
 
     assert (retry["agent"], retry["attempt"], retry["wait_s"], retry["error"]) == (
-        "risk_scoring_agent", 1, 1.0, "APITimeoutError",
+        "risk_scoring_agent", 1, 1.0, "ModelTimeout",
     )  # fmt: skip
 
 

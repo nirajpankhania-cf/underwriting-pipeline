@@ -13,13 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
-from anthropic import AnthropicFoundry, APITimeoutError
+from anthropic import APITimeoutError
 from anthropic.resources.messages import Messages
 from anthropic.types import Message
 from dotenv import load_dotenv
 
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.cases import load_cases
+from underwriting.foundry import FoundryAdapter
 from underwriting.logging_setup import configure_logging
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, Stage
@@ -64,12 +65,12 @@ def main() -> None:
         trace_path.unlink()  # a rerun must not append to the last run's attempts
         print(f"removed the previous trace {trace_path}")
 
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     if args.inject:
         # messages is a cached_property on the SDK client, so setting it on this instance
         # replaces it for this run only. The client is still the real AnthropicFoundry.
-        client.messages = TimeoutInjector(  # pyright: ignore[reportAttributeAccessIssue]
-            client.messages, SYSTEM_PROMPTS[args.inject]
+        client.sdk.messages = TimeoutInjector(  # pyright: ignore[reportAttributeAccessIssue]
+            client.sdk.messages, SYSTEM_PROMPTS[args.inject]
         )
 
     case = cases[args.case_id]

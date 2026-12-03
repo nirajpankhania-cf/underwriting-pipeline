@@ -106,7 +106,7 @@ def priced_outcome(
 
 
 def _sent(client: FakeClient, call: int) -> Any:
-    return json.loads(client.calls[call]["messages"][0]["content"])
+    return json.loads(client.calls[call]["user"])
 
 
 # ---------- run_case: trace ----------

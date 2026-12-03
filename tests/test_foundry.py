@@ -6,7 +6,7 @@ import pytest
 from anthropic import AnthropicFoundry
 
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
 
 pytestmark = pytest.mark.usefixtures("fake_model_name")
 
@@ -84,3 +84,10 @@ def test_foundry_adapter_timeout_raises_model_timeout_with_the_sdk_message() -> 
 def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
     with pytest.raises(ModelUnavailable, match="^Connection error.$"):
         _complete(_adapter(_refuse))
+
+
+# ---------- detect_env ----------
+
+
+def test_detect_env_foundry_adapter_outside_ci_is_local_live() -> None:
+    assert detect_env(_adapter(_answer([]))) == "local-live"

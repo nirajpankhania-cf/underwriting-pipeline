@@ -3,10 +3,10 @@ from datetime import date
 from typing import Any
 
 import pytest
-from anthropic import AnthropicFoundry
 from conftest import EXPECTED_RISK, PRIYA, RISK_REPLY, FakeClient, make_trace
 
 from underwriting.agents.risk_scoring import PROMPT_VERSION, risk_scoring_agent
+from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import (
     EnrichmentOutput,
@@ -52,8 +52,7 @@ INPUT = RiskScoringInput(intake=PRIYA, enrichment=ENRICHMENT)
 
 def _sent(client: FakeClient) -> dict[str, Any]:
     # The JSON the agent sent as the user message of its only call.
-    (message,) = client.calls[0]["messages"]
-    return json.loads(message["content"])
+    return json.loads(client.calls[0]["user"])
 
 
 # ---------- risk_scoring_agent ----------
@@ -145,7 +144,7 @@ def test_risk_scoring_agent_trace_entry_cites_records_under_prompt_version(
 @pytest.fixture(scope="module")
 def real_risk_output(tmp_path_factory: pytest.TempPathFactory) -> RiskOutput:
     # One paid call per module; every real test below reads this cached output.
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
     return risk_scoring_agent(INPUT, client, trace)
 

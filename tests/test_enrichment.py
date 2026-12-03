@@ -3,10 +3,10 @@ from datetime import date
 from typing import Any
 
 import pytest
-from anthropic import AnthropicFoundry
 from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make_trace
 
 from underwriting.agents.enrichment import enrichment_agent, lookup_records
+from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import EnrichmentInput, EnrichmentOutput, Finding, IntakeOutput
 from underwriting.tracing import StageTrace, read_trace
@@ -36,8 +36,7 @@ def _with_applicant(intake: IntakeOutput, **changes: str | None) -> IntakeOutput
 
 
 def _sent_message(client: FakeClient) -> dict[str, Any]:
-    (message,) = client.calls[0]["messages"]
-    return dict(json.loads(message["content"]))
+    return dict(json.loads(client.calls[0]["user"]))
 
 
 NOBODY = _with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
@@ -46,7 +45,7 @@ NOBODY = _with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
 @pytest.fixture(scope="module")
 def real_enrichment_output(tmp_path_factory: pytest.TempPathFactory) -> EnrichmentOutput:
     # One paid call for the whole real-model section.
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     trace = make_trace(tmp_path_factory.mktemp("trace") / "enrichment.jsonl")
     return enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
@@ -121,16 +120,6 @@ def test_enrichment_agent_makes_one_model_call(fake_model_name: None, trace: Sta
     enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
     assert len(client.calls) == 1
-
-
-def test_enrichment_agent_sends_records_in_user_message(
-    fake_model_name: None, trace: StageTrace
-) -> None:
-    client = FakeClient(ENRICHMENT_REPLY)
-
-    enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
-
-    assert [m["role"] for m in client.calls[0]["messages"]] == ["user"]
 
 
 def test_enrichment_agent_sends_every_looked_up_record_id(

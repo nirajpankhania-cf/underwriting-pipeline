@@ -8,9 +8,9 @@ policy.annual_mileage as missing, so the recommendation agent's own guardrail tu
 "approve" into "refer" whenever the four replies run through the pipeline. Test files import
 these by name and keep file-local data at their own top.
 
-Fakes. FakeClient stands in for AnthropicFoundry: each scripted reply, text or exception, is
-used once in order, and every create() call is recorded in `calls`. timeout() and
-connection_error() build the SDK's own exception types.
+Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
+text or exception, is used once in order, and every complete() call is recorded in `calls`.
+timeout() and connection_error() build the port's two failures with the SDK's messages.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
 the structlog events. read_entries and read_case read back what the run wrote to disk, and
@@ -31,16 +31,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-import httpx2
 import pytest
-from anthropic import APIConnectionError, APITimeoutError
-from anthropic.types import Message, TextBlock, Usage
 from dotenv import load_dotenv
 from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from underwriting.llm import Sleep
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, Sleep
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -133,54 +130,48 @@ RECOMMENDATION_REPLY = """{
 REPLIES = (INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, RECOMMENDATION_REPLY)
 
 
-def timeout() -> APITimeoutError:
-    """What the SDK raises when a call exceeds its timeout."""
-    return APITimeoutError(request=httpx2.Request("POST", "https://fake.invalid/v1/messages"))
+def timeout() -> ModelTimeout:
+    """What FoundryAdapter raises when a call exceeds its timeout, with the SDK's message."""
+    return ModelTimeout(
+        "Request timed out or interrupted. This could be due to a network timeout, dropped"
+        " connection, or request cancellation. See"
+        " https://docs.anthropic.com/en/api/errors#long-requests for more details."
+    )
 
 
-def connection_error() -> APIConnectionError:
-    """What the SDK raises when the connection drops."""
-    return APIConnectionError(request=httpx2.Request("POST", "https://fake.invalid/v1/messages"))
-
-
-class FakeMessages:
-    """Mirrors client.messages: records each create() call, then replies or raises as scripted."""
-
-    def __init__(
-        self, calls: list[dict[str, Any]], replies: list[str | Exception], usage: Usage
-    ) -> None:
-        self.calls = calls
-        self.replies = replies
-        self.usage = usage
-
-    def create(self, **kwargs: Any) -> Message:
-        self.calls.append(kwargs)
-        if not self.replies:
-            raise AssertionError(f"no canned reply left for call {len(self.calls)}")
-        reply = self.replies.pop(0)
-        if isinstance(reply, Exception):
-            raise reply
-        return Message(
-            id="msg_fake",
-            type="message",
-            role="assistant",
-            model=str(kwargs["model"]),
-            content=[TextBlock(type="text", text=reply)],
-            stop_reason="end_turn",
-            stop_sequence=None,
-            usage=self.usage,
-        )
+def connection_error() -> ModelUnavailable:
+    """What FoundryAdapter raises when the connection drops, with the SDK's message."""
+    return ModelUnavailable("Connection error.")
 
 
 class FakeClient:
-    """Replaces AnthropicFoundry in tests. Each reply (text or exception) is used once, in order."""
+    """Replaces FoundryAdapter in tests. Each reply (text or exception) is used once, in order."""
+
+    live = False
 
     def __init__(
         self, *replies: str | Exception, input_tokens: int = 10, output_tokens: int = 20
     ) -> None:
         self.calls: list[dict[str, Any]] = []
-        usage = Usage(input_tokens=input_tokens, output_tokens=output_tokens)
-        self.messages = FakeMessages(self.calls, list(replies), usage)
+        self.replies = list(replies)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+
+    @property
+    def model(self) -> str:
+        # Read when asked, as FoundryAdapter does: a test may set it after building the client.
+        return os.environ["UNDERWRITING_MODEL"]
+
+    def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
+        self.calls.append(
+            {"system": system, "user": user, "max_tokens": max_tokens, "timeout": timeout}
+        )
+        if not self.replies:
+            raise AssertionError(f"no canned reply left for call {len(self.calls)}")
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return Completion(reply, self.input_tokens, self.output_tokens)
 
 
 def make_trace(path: Path) -> StageTrace:
