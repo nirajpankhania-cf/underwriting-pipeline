@@ -2,7 +2,14 @@ import pytest
 from conftest import FakeClient, connection_error, rejected, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import AgentFailure, Completion, Sleep, call_llm, detect_env
+from underwriting.llm import (
+    AgentFailure,
+    Completion,
+    ModelUnavailable,
+    Sleep,
+    call_llm,
+    detect_env,
+)
 from underwriting.tracing import StageTrace, TraceEntry, read_trace
 
 # Every test here uses a fake client, so the whole module runs under the fake model name.
@@ -325,6 +332,18 @@ def test_call_llm_three_timeouts_traces_three_timeout_attempts(trace: StageTrace
 @pytest.mark.usefixtures("three_timeouts")
 def test_call_llm_three_timeouts_waits_one_then_two_seconds(backoff_waits: list[float]) -> None:
     assert backoff_waits == [1.0, 2.0]
+
+
+def test_call_llm_multiline_error_reports_only_its_first_line(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    # An SDK error can carry the response body on later lines, which may quote the request.
+    error = ModelUnavailable("Error code: 503\nbody quoting the request")
+
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient(error, error, error), trace, backoff_waits.append)
+
+    assert raised.value.error == "ModelUnavailable: Error code: 503"
 
 
 def test_call_llm_rejected_request_raises_agent_failure_after_one_attempt(

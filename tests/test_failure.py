@@ -7,6 +7,7 @@ from conftest import (
     COMPLETE_PRIYA,
     COMPLETE_REPLIES,
     EXPECTED_RISK,
+    INTAKE_REPLY,
     RECOMMENDATION_REPLY,
     RISK_REPLY,
     FakeClient,
@@ -32,6 +33,11 @@ RISK_RETRIED: Replies = OK_TO_RISK + (timeout(), RISK_REPLY, RECOMMENDATION_REPL
 RISK_FAILED: Replies = OK_TO_RISK + (timeout(), timeout(), timeout())
 INTAKE_FAILED: Replies = ("not json", "not json", "not json")
 RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(), timeout())
+
+# An intake reply that puts the applicant's first name where a number belongs. The gate rejects
+# it three times; its error may name the field but must not quote the value.
+NAME_AS_LICENCE_YEARS = INTAKE_REPLY.replace('"licence_years": 12', '"licence_years": "Priya"')
+INTAKE_SCHEMA_INVALID: Replies = (NAME_AS_LICENCE_YEARS,) * 3
 
 STAGES = ("intake", "enrichment", "risk_scoring", "recommendation")
 SECTIONS = ("intake", "enrichment", "risk", "recommendation")
@@ -501,6 +507,32 @@ def test_run_case_intake_failing_three_times_logs_a_gate_failure_per_attempt(
     _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
 
     assert [g["agent"] for g in named(events, "gate_failed")] == ["intake_agent"] * 3
+
+
+def test_run_case_schema_invalid_intake_quotes_the_value_in_no_log_event(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+
+    assert [e for e in events if "Priya" in repr(e)] == []
+
+
+def test_run_case_schema_invalid_intake_quotes_the_value_nowhere_in_the_escalation(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+
+    assert record.escalation is not None
+    assert "Priya" not in record.escalation.error
+
+
+def test_run_case_schema_invalid_intake_names_the_failed_field_in_the_escalation(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+
+    assert record.escalation is not None
+    assert record.escalation.error.startswith("InvalidOutput: applicant.licence_years: ")
 
 
 def test_run_case_intake_failing_three_times_logs_no_reply_text(

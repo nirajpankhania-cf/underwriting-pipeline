@@ -244,8 +244,16 @@ def _parse(reply: Completion, output_model: type[T], context: dict[str, Any] | N
         raise InvalidOutput("model refused")
     try:
         return output_model.model_validate(json.loads(_unfenced(reply.text)), context=context)
-    except (json.JSONDecodeError, ValidationError) as exc:
+    except json.JSONDecodeError as exc:  # names a position in the reply, never its text
         raise InvalidOutput(str(exc)) from exc
+    except ValidationError as exc:
+        raise InvalidOutput(_field_errors(exc)) from exc
+
+
+def _field_errors(exc: ValidationError) -> str:
+    """Each failed field's path and message, never its value: a value can be applicant data."""
+    fields = [(".".join(map(str, e["loc"])) or exc.title, e["msg"]) for e in exc.errors()]
+    return "; ".join(f"{path}: {message}" for path, message in fields)
 
 
 def _unfenced(text: str) -> str:
