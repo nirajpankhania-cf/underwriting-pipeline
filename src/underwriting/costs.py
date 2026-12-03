@@ -27,7 +27,7 @@ USD_PER_MTOK: dict[str, Price] = {
     "claude-haiku-5-5": Price(input_usd=0.10, output_usd=0.50),  # prompts up to 100K tokens
     # Fallback models. OpenRouter lists the first as free (checked 3 December 2026); the second
     # runs locally under Ollama.
-    "google/gemma-4-31b-it:free": Price(input_usd=0.0, output_usd=0.0),
+    "nvidia/nemotron-3-ultra-550b-a55b:free": Price(input_usd=0.0, output_usd=0.0),
     "qwen3-coder:latest": Price(input_usd=0.0, output_usd=0.0),
 }
 

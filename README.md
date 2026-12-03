@@ -55,13 +55,13 @@ Every model call from the named agent times out before it leaves the machine. Th
 
 ## Turn on the fallback model
 
-The fallback is off by default. When it is on, a stage whose three attempts fail gets three more on a second model before the case is referred to a human. The second model can be on any OpenAI-compatible host. The defaults use Gemma on OpenRouter's free tier, which costs nothing. Create a key at https://openrouter.ai/keys and set these in `.env`:
+The fallback is off by default. When it is on, a stage whose three attempts fail gets three more on a second model before the case is referred to a human. The second model can be on any OpenAI-compatible host. The defaults use NVIDIA's Nemotron 3 Ultra on OpenRouter's free tier, which costs nothing. Create a key at https://openrouter.ai/keys and set these in `.env`:
 
 ```
 UNDERWRITING_FALLBACK=1
 FALLBACK_BASE_URL=https://openrouter.ai/api/v1
 FALLBACK_API_KEY=<your OpenRouter key>
-FALLBACK_MODEL=google/gemma-4-31b-it:free
+FALLBACK_MODEL=nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 `FALLBACK_BASE_URL` is the host's OpenAI-compatible endpoint, `FALLBACK_API_KEY` its key and `FALLBACK_MODEL` the model name. A model needs a price entry in `src/underwriting/costs.py` for its attempts to show a cost. Free models on OpenRouter have a daily request limit and can be withdrawn.
