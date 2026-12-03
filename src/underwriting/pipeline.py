@@ -26,7 +26,7 @@ from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
 from underwriting.agents.recommendation import recommendation_agent
 from underwriting.agents.risk_scoring import risk_scoring_agent
-from underwriting.llm import AgentFailure, LLMClient, Sleep, detect_env
+from underwriting.llm import MAX_ATTEMPTS, AgentFailure, LLMClient, Sleep, detect_env
 from underwriting.state import (
     STAGES,
     CaseRecord,
@@ -146,6 +146,8 @@ def _stage(run: Run, record: CaseRecord, stage: Stage, *, reads: list[str]) -> I
             _escalate(record, stage, exc, run.cases_dir)
             raise
         record.stage_status[stage] = "ok"
+        if any(entry.attempt > MAX_ATTEMPTS for entry in trace.entries):
+            record.fallback_stages.append(stage)  # the primary failed and the fallback answered
         _save(record, run.cases_dir)
         log.info(
             "stage_completed",

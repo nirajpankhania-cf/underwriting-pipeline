@@ -5,6 +5,7 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Generic, Protocol, TypeAlias, TypeVar
 
 import structlog
@@ -52,7 +53,22 @@ class ModelClient(Protocol):
     ) -> Completion: ...
 
 
-LLMClient: TypeAlias = ModelClient
+@dataclass(frozen=True)
+class FallbackClient:
+    """A primary model, and a second one that gets its own attempts when the primary's fail."""
+
+    primary: ModelClient
+    fallback: ModelClient
+
+
+LLMClient: TypeAlias = ModelClient | FallbackClient
+
+
+def with_fallback(primary: ModelClient, make_fallback: Callable[[], ModelClient]) -> LLMClient:
+    """The primary alone unless UNDERWRITING_FALLBACK=1. The fallback is only built when on."""
+    if os.environ.get("UNDERWRITING_FALLBACK") != "1":
+        return primary
+    return FallbackClient(primary, make_fallback())
 
 
 class InvalidOutput(Exception):
@@ -79,7 +95,8 @@ def detect_env(client: LLMClient) -> Env:
     """Which environment a trace entry belongs to, so only real calls count as cost."""
     if os.environ.get("CI"):
         return "ci"
-    if client.live:
+    primary = client.primary if isinstance(client, FallbackClient) else client
+    if primary.live:
         return "local-live"
     return "local-fake"
 
@@ -101,40 +118,58 @@ def call_llm(
     """Call the model up to MAX_ATTEMPTS times with backoff and return its parsed output.
 
     A timeout, an unavailable model, or a reply that fails validation is a failed attempt.
-    When the last attempt fails too, raises AgentFailure.
+    When the last attempt fails, a FallbackClient's second model gets attempts 4 to 6.
+    When those fail too, or there is no fallback, raises AgentFailure.
     """
-    model = client.model
-    attempt = 0
+
+    def ask(model_client: ModelClient, attempt: int) -> LLMResult[T]:
+        return _attempt(
+            model_client,
+            attempt=attempt,
+            system=system,
+            user=user,
+            output_model=output_model,
+            max_tokens=max_tokens,
+            trace=trace,
+            prompt_version=prompt_version,
+            source_ids=source_ids or [],
+            context=context,
+            timeout=timeout,
+        )
+
+    if not isinstance(client, FallbackClient):
+        return _with_retries(partial(ask, client), first=1, sleep=sleep)
+    try:
+        return _with_retries(partial(ask, client.primary), first=1, sleep=sleep)
+    except AgentFailure as failure:
+        log.warning(
+            "llm_fallback",
+            failed_model=client.primary.model,
+            fallback_model=client.fallback.model,
+            error=failure.error,
+        )
+        return _with_retries(partial(ask, client.fallback), first=MAX_ATTEMPTS + 1, sleep=sleep)
+
+
+def _with_retries(ask: Callable[[int], LLMResult[T]], *, first: int, sleep: Sleep) -> LLMResult[T]:
+    """Up to MAX_ATTEMPTS calls to one model, numbered from `first`, with backoff between them."""
+    attempt, last = first, first + MAX_ATTEMPTS - 1
     while True:
-        attempt += 1
         try:
-            return _attempt(
-                client,
-                model=model,
-                attempt=attempt,
-                system=system,
-                user=user,
-                output_model=output_model,
-                max_tokens=max_tokens,
-                trace=trace,
-                prompt_version=prompt_version,
-                source_ids=source_ids or [],
-                context=context,
-                timeout=timeout,
-            )
+            return ask(attempt)
         except (ModelTimeout, ModelUnavailable, InvalidOutput) as exc:
             error = f"{type(exc).__name__}: {_first_line(str(exc))}"
-            if attempt == MAX_ATTEMPTS:
+            if attempt == last:
                 raise AgentFailure(attempt, error) from exc
-            wait = BACKOFF_SECONDS[attempt - 1]
+            wait = BACKOFF_SECONDS[attempt - first]
             log.warning("llm_retry", attempt=attempt, error=type(exc).__name__, wait_s=wait)
             sleep(wait)
+            attempt += 1
 
 
 def _attempt(
-    client: LLMClient,
+    client: ModelClient,
     *,
-    model: str,
     attempt: int,
     system: str,
     user: str,
@@ -148,7 +183,7 @@ def _attempt(
 ) -> LLMResult[T]:
     """One model call, traced whether it succeeds or raises."""
     with trace.attempt(
-        model=model,
+        model=client.model,
         prompt_version=prompt_version,
         input=user,
         source_ids=source_ids,

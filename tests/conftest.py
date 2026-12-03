@@ -10,6 +10,7 @@ these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
 text or exception, is used once in order, and every complete() call is recorded in `calls`.
+Its model is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
 timeout() and connection_error() build the port's two failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
@@ -21,8 +22,9 @@ as `sleep=backoff_waits.append`, so nothing sleeps. `fake_model_name` names the 
 clears CI for tests that use a fake client; real-model tests must not request it.
 
 Real-model tests. load_dotenv runs here so the eval skip rule can see the key in .env. Plain
-`pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs them, and every eval
-test skips when ANTHROPIC_FOUNDRY_API_KEY is not set.
+`pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs them. An eval test
+marked fallback skips when FALLBACK_API_KEY is not set, and every other eval test skips when
+ANTHROPIC_FOUNDRY_API_KEY is not set.
 """
 
 import json
@@ -37,7 +39,7 @@ from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
-from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, Sleep
+from underwriting.llm import Completion, LLMClient, ModelTimeout, ModelUnavailable, Sleep
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -146,17 +148,22 @@ class FakeClient:
     live = False
 
     def __init__(
-        self, *replies: str | Exception, input_tokens: int = 10, output_tokens: int = 20
+        self,
+        *replies: str | Exception,
+        input_tokens: int = 10,
+        output_tokens: int = 20,
+        model: str | None = None,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.replies = list(replies)
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
+        self.model_name = model
 
     @property
     def model(self) -> str:
         # Read when asked, as FoundryAdapter does: a test may set it after building the client.
-        return os.environ["UNDERWRITING_MODEL"]
+        return self.model_name or os.environ["UNDERWRITING_MODEL"]
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         self.calls.append(
@@ -185,7 +192,7 @@ def make_trace(path: Path) -> StageTrace:
 
 
 def run_pipeline(
-    tmp_path: Path, client: FakeClient, sleep: Sleep
+    tmp_path: Path, client: LLMClient, sleep: Sleep
 ) -> tuple[CaseRecord, list[EventDict]]:
     """Run Priya's application through run_case and return the record and the log events."""
     with capture_logs(processors=[merge_contextvars]) as events:
@@ -233,9 +240,7 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    if os.environ.get("ANTHROPIC_FOUNDRY_API_KEY"):
-        return
-    skip = pytest.mark.skip(reason="ANTHROPIC_FOUNDRY_API_KEY is not set")
     for item in items:
-        if "eval" in item.keywords:
-            item.add_marker(skip)
+        key = "FALLBACK_API_KEY" if "fallback" in item.keywords else "ANTHROPIC_FOUNDRY_API_KEY"
+        if "eval" in item.keywords and not os.environ.get(key):
+            item.add_marker(pytest.mark.skip(reason=f"{key} is not set"))

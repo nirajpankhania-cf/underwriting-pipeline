@@ -16,6 +16,12 @@ Handler = Callable[[httpx2.Request], httpx2.Response]
 
 ROOT = Path(__file__).parent.parent
 
+# Each model SDK may be imported by its own adapter and nothing else.
+SDK_ADAPTERS = {
+    "anthropic": "src/underwriting/foundry.py",
+    "openai": "src/underwriting/openai_compat.py",
+}
+
 # What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
 REPLY = {
     "id": "msg_fake",
@@ -117,9 +123,10 @@ def test_detect_env_foundry_adapter_outside_ci_is_local_live() -> None:
 # ---------- import boundary ----------
 
 
-def test_anthropic_importers_under_src_or_scripts_are_only_foundry_py() -> None:
+@pytest.mark.parametrize(("sdk", "adapter"), SDK_ADAPTERS.items(), ids=SDK_ADAPTERS.keys())
+def test_sdk_importers_under_src_or_scripts_are_only_its_adapter(sdk: str, adapter: str) -> None:
     files = sorted(ROOT.glob("src/**/*.py")) + sorted(ROOT.glob("scripts/*.py"))
 
-    importers = [p.relative_to(ROOT) for p in files if "anthropic" in _imported_modules(p)]
+    importers = [p.relative_to(ROOT) for p in files if sdk in _imported_modules(p)]
 
-    assert importers == [Path("src/underwriting/foundry.py")]
+    assert importers == [Path(adapter)]
