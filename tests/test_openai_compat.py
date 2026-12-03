@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx2
 import pytest
@@ -11,7 +12,7 @@ from underwriting.openai_compat import OpenAICompatAdapter
 Handler = Callable[[httpx2.Request], httpx2.Response]
 
 # What an OpenAI-compatible host returns for one reply, 11 tokens in and 5 out.
-REPLY = {
+REPLY: dict[str, Any] = {
     "id": "chatcmpl-fake",
     "object": "chat.completion",
     "created": 0,
@@ -64,6 +65,15 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+def _reply(body: dict[str, Any]) -> Handler:
+    return lambda request: httpx2.Response(200, json=body)
+
+
+def _with_choice(**changes: object) -> dict[str, Any]:
+    # REPLY with its one choice changed, such as its finish_reason or message.
+    return REPLY | {"choices": [REPLY["choices"][0] | changes]}
+
+
 def _status(status: int) -> Handler:
     return lambda request: httpx2.Response(status, json={"error": "refused"})
 
@@ -84,7 +94,22 @@ def test_openai_compat_adapter_built_without_its_model_name_raises_naming_the_va
 
 
 def test_openai_compat_adapter_reply_returns_text_with_tokens_plus_model() -> None:
-    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "fallback-test")
+    expected = Completion("Underwriting", 11, 5, "fallback-test", stop_reason="stop")
+
+    assert _complete(_adapter(_answer([]))) == expected
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "stop_reason"),
+    [("length", "max_tokens"), ("content_filter", "refusal"), ("stop", "stop")],
+    ids=["length", "content_filter", "stop"],
+)
+def test_openai_compat_adapter_finish_reason_maps_to_the_port_stop_reason(
+    finish_reason: str, stop_reason: str
+) -> None:
+    adapter = _adapter(_reply(_with_choice(finish_reason=finish_reason)))
+
+    assert _complete(adapter).stop_reason == stop_reason
 
 
 def test_openai_compat_adapter_sends_the_system_prompt_as_the_first_message() -> None:

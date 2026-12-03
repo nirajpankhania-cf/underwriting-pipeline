@@ -49,6 +49,7 @@ class Completion:
     input_tokens: int
     output_tokens: int
     model: str
+    stop_reason: str | None = None  # "max_tokens" or "refusal" fail the gate
 
 
 class ModelClient(Protocol):
@@ -218,13 +219,25 @@ def _attempt(
         span.output_tokens = reply.output_tokens
         span.output = reply.text
         try:
-            output = output_model.model_validate(json.loads(span.output), context=context)
-        except (json.JSONDecodeError, ValidationError) as exc:
+            output = _parse(reply, output_model, context)
+        except InvalidOutput as exc:
             span.status = "invalid_output"
             log.warning("gate_failed", error=_first_line(str(exc)))
-            raise InvalidOutput(str(exc)) from exc
+            raise
         span.status = "ok"
     return LLMResult(output, span.input_tokens, span.output_tokens)
+
+
+def _parse(reply: Completion, output_model: type[T], context: dict[str, Any] | None) -> T:
+    """The validation gate: a whole reply, not refused, that is JSON fitting the output model."""
+    if reply.stop_reason == "max_tokens":
+        raise InvalidOutput("reply truncated at max_tokens")
+    if reply.stop_reason == "refusal":
+        raise InvalidOutput("model refused")
+    try:
+        return output_model.model_validate(json.loads(reply.text), context=context)
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise InvalidOutput(str(exc)) from exc
 
 
 def _describe(exc: Exception) -> str:

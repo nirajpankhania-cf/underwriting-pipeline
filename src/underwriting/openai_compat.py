@@ -9,6 +9,9 @@ from openai import APIError, APIStatusError, APITimeoutError, OpenAI
 
 from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, status_failure
 
+# The port names a cut-off or blocked reply the way Foundry does.
+STOP_REASONS = {"length": "max_tokens", "content_filter": "refusal"}
+
 
 class OpenAICompatAdapter:
     live = True
@@ -42,7 +45,9 @@ class OpenAICompatAdapter:
             raise ModelUnavailable(str(exc)) from exc
         if not response.choices:
             raise ModelUnavailable("the reply had no choices")
-        text = response.choices[0].message.content or ""
+        choice = response.choices[0]
+        text = choice.message.content or ""
         usage = response.usage
         tokens = (usage.prompt_tokens, usage.completion_tokens) if usage else (0, 0)
-        return Completion(text, *tokens, self.model)
+        stop_reason = STOP_REASONS.get(choice.finish_reason, choice.finish_reason)
+        return Completion(text, *tokens, self.model, stop_reason)

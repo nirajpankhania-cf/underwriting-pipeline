@@ -2,6 +2,7 @@ import ast
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
@@ -23,7 +24,7 @@ SDK_ADAPTERS = {
 }
 
 # What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
-REPLY = {
+REPLY: dict[str, Any] = {
     "id": "msg_fake",
     "type": "message",
     "role": "assistant",
@@ -75,6 +76,10 @@ def _refuse(request: httpx2.Request) -> httpx2.Response:
     raise httpx2.ConnectError("refused", request=request)
 
 
+def _reply(body: dict[str, Any]) -> Handler:
+    return lambda request: httpx2.Response(200, json=body)
+
+
 def _status(status: int) -> Handler:
     return lambda request: httpx2.Response(status, json={"error": "refused"})
 
@@ -95,7 +100,16 @@ def test_foundry_adapter_built_without_its_model_name_raises_naming_the_variable
 
 
 def test_foundry_adapter_reply_returns_joined_text_with_tokens_plus_model() -> None:
-    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "test-model")
+    expected = Completion("Underwriting", 11, 5, "test-model", stop_reason="end_turn")
+
+    assert _complete(_adapter(_answer([]))) == expected
+
+
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"], ids=str)
+def test_foundry_adapter_reply_cut_short_carries_its_stop_reason(stop_reason: str) -> None:
+    adapter = _adapter(_reply(REPLY | {"stop_reason": stop_reason}))
+
+    assert _complete(adapter).stop_reason == stop_reason
 
 
 def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:

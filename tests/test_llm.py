@@ -2,7 +2,7 @@ import pytest
 from conftest import FakeClient, connection_error, rejected, timeout
 from pydantic import BaseModel, ValidationInfo, model_validator
 
-from underwriting.llm import AgentFailure, Sleep, call_llm, detect_env
+from underwriting.llm import AgentFailure, Completion, Sleep, call_llm, detect_env
 from underwriting.tracing import StageTrace, TraceEntry, read_trace
 
 # Every test here uses a fake client, so the whole module runs under the fake model name.
@@ -40,6 +40,14 @@ class Answer(BaseModel):
 
 
 ANSWER = Answer(verdict="approve", score=7)  # what GOOD parses to
+
+# GOOD text that ended for a reason the gate refuses, so only the stop reason can fail it.
+TRUNCATED = Completion(GOOD, 10, 20, "test-model", stop_reason="max_tokens")
+REFUSED = Completion(GOOD, 10, 20, "test-model", stop_reason="refusal")
+CUT_SHORT = [
+    pytest.param(TRUNCATED, "InvalidOutput: reply truncated at max_tokens", id="max_tokens"),
+    pytest.param(REFUSED, "InvalidOutput: model refused", id="refusal"),
+]
 
 
 class CheckedAnswer(Answer):
@@ -357,6 +365,33 @@ def test_call_llm_rejected_after_a_timeout_stops_at_attempt_two(
         _ask(FakeClient(timeout(), rejected(), GOOD), trace, backoff_waits.append)
 
     assert raised.value.attempts == 2
+
+
+@pytest.mark.parametrize(("reply", "error"), CUT_SHORT)
+def test_call_llm_reply_cut_short_three_times_raises_agent_failure_naming_why(
+    trace: StageTrace, backoff_waits: list[float], reply: Completion, error: str
+) -> None:
+    with pytest.raises(AgentFailure) as raised:
+        _ask(FakeClient(reply, reply, reply), trace, backoff_waits.append)
+
+    assert raised.value.error == error
+
+
+@pytest.mark.parametrize(("reply", "error"), CUT_SHORT)
+def test_call_llm_reply_cut_short_then_good_reply_returns_parsed_output(
+    trace: StageTrace, backoff_waits: list[float], reply: Completion, error: str
+) -> None:
+    assert _ask(FakeClient(reply, GOOD), trace, backoff_waits.append) == ANSWER
+
+
+def test_call_llm_truncated_reply_traces_invalid_output_with_its_text_plus_tokens(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    _ask(FakeClient(TRUNCATED, GOOD), trace, backoff_waits.append)
+
+    first, _ = read_trace(trace.path)
+
+    assert (first.status, first.output, first.tokens_used) == ("invalid_output", GOOD, 30)
 
 
 def test_call_llm_context_allowing_the_verdict_passes_the_gate(

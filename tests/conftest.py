@@ -10,8 +10,9 @@ given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parse
 files import these by name and keep file-local data at their own top.
 
 Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
-text or exception, is used once in order, and every complete() call is recorded in `calls`.
-Its model is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
+text, Completion or exception, is used once in order, and every complete() call is recorded
+in `calls`. A Completion is returned as it is, so a test can set its stop_reason. Its model
+is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
 timeout(), connection_error() and rejected() build the port's three failures.
 
 Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
@@ -173,13 +174,13 @@ def rejected() -> ModelRejected:
 
 
 class FakeClient:
-    """Replaces FoundryAdapter in tests. Each reply (text or exception) is used once, in order."""
+    """Replaces FoundryAdapter in tests. Each reply is used once, in order."""
 
     live = False
 
     def __init__(
         self,
-        *replies: str | Exception,
+        *replies: str | Completion | Exception,
         input_tokens: int = 10,
         output_tokens: int = 20,
         model: str | None = None,
@@ -204,6 +205,8 @@ class FakeClient:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
+        if isinstance(reply, Completion):
+            return reply
         return Completion(reply, self.input_tokens, self.output_tokens, self.model)
 
 

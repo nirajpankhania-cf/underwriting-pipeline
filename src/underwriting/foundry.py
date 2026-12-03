@@ -33,4 +33,5 @@ class FoundryAdapter:
             raise ModelUnavailable(str(exc)) from exc
         text = "".join(block.text for block in response.content if block.type == "text")
         usage = response.usage
-        return Completion(text, usage.input_tokens, usage.output_tokens, self.model)
+        tokens = (usage.input_tokens, usage.output_tokens)
+        return Completion(text, *tokens, self.model, response.stop_reason)
