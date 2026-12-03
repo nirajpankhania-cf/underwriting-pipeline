@@ -5,7 +5,9 @@ orchestrator alone writes the decision: the recommendation, unless a code rule i
 moves it to refer. It then completes the case.
 If a stage fails after its retries, or raises anything else, the orchestrator refers the case to
 a human and runs nothing further: no score is invented and the recommendation agent is never
-called. The one error it lets through is a case record that cannot be saved.
+called. The one error it lets through is a case record that cannot be saved. Before anything
+runs, it also raises for a case_id that is not a plain file name and for a case file that is
+already there, unless told to overwrite it.
 
 Only this module reads or writes the record. Each stage gets a typed input holding
 just the sections it may read, and its output is written to its own section once.
