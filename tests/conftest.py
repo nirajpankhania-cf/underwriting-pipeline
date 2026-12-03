@@ -28,6 +28,9 @@ Model adapters. Each real adapter is built over an SDK whose HTTP goes to a hand
 test, never to a socket: foundry_adapter() and openai_compat_adapter() take a handler, and
 answering(), timing_out, refusing_connection and failing_with() build the handlers.
 
+Scripts. load_script loads scripts/<name>.py as a module, so a test can call its main() with
+argv, as a user runs it.
+
 The pipeline. run_pipeline runs one case through run_case with a fake client and captures the
 structlog events. read_entries and read_case read back what the run wrote to disk; named
 and event_names filter the captured events, so a test can tolerate events it does not name.
@@ -36,7 +39,8 @@ Fixtures. `trace` writes to a throwaway file. `backoff_waits` collects the waits
 as `sleep=backoff_waits.append`, so nothing sleeps. fast_test_isolation runs for every fast
 test: it removes every ANTHROPIC_, OPENAI_, FALLBACK_ and UNDERWRITING_ variable and CI from
 the environment, names the fake models (TEST_MODEL, FALLBACK_TEST_MODEL), and makes any socket
-connection or name lookup raise NetworkBlocked. Slow tests are left alone.
+connection or name lookup raise NetworkBlocked; afterwards it resets structlog, which a test
+of configure_logging or of a script changes for the whole process. Slow tests are left alone.
 
 Collection. Plain `pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs
 them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test
@@ -44,16 +48,19 @@ marked fallback skips when FALLBACK_API_KEY is not set, and every other eval tes
 ANTHROPIC_FOUNDRY_API_KEY is not set.
 """
 
+import importlib.util
 import json
 import os
 import socket
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn
 
 import httpx2
 import pytest
+import structlog
 from anthropic import AnthropicFoundry
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -428,6 +435,21 @@ def event_names(events: list[EventDict], wanted: Iterable[str]) -> list[str]:
     return [event["event"] for event in events if event["event"] in names]
 
 
+# ---------- scripts ----------
+
+ROOT = Path(__file__).parent.parent
+
+
+def load_script(name: str) -> ModuleType:
+    """scripts/<name>.py as a module, so a test can call its main() as a user runs it."""
+    spec = importlib.util.spec_from_file_location(f"script_{name}", ROOT / "scripts" / f"{name}.py")
+    if spec is None or spec.loader is None:
+        raise FileNotFoundError(name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 # ---------- fixtures ----------
 
 
@@ -454,8 +476,11 @@ def _no_network(*args: object, **kwargs: object) -> NoReturn:
 
 
 @pytest.fixture(autouse=True)
-def fast_test_isolation(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def fast_test_isolation(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
     if request.node.get_closest_marker("slow"):
+        yield
         return
     for name in [name for name in os.environ if name.startswith(ISOLATED_PREFIXES)]:
         monkeypatch.delenv(name)
@@ -465,6 +490,8 @@ def fast_test_isolation(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     monkeypatch.setattr(socket.socket, "connect", _no_network)
     monkeypatch.setattr(socket.socket, "connect_ex", _no_network)
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+    yield
+    structlog.reset_defaults()  # a test that ran configure_logging changed it for the process
 
 
 # ---------- collection ----------

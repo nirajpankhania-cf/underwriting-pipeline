@@ -8,6 +8,7 @@ import pytest
 from conftest import (
     FOUNDRY_REPLY,
     OPENAI_REPLY,
+    ROOT,
     Handler,
     answering,
     complete,
@@ -57,8 +58,6 @@ OPENAI_COMPAT = _Kit(
 # A busy or broken host may answer the next attempt; a refused request never will.
 RETRYABLE_STATUSES = [408, 409, 429, 500, 503, 529]
 REJECTED_STATUSES = [400, 401, 403, 404, 413, 422]
-
-ROOT = Path(__file__).parent.parent
 
 # Each model SDK may be imported by its own adapter and nothing else.
 SDK_ADAPTERS = {

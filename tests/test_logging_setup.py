@@ -1,6 +1,5 @@
 import io
 import json
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -22,13 +21,6 @@ class _Terminal(io.StringIO):
 
     def isatty(self) -> bool:
         return True
-
-
-@pytest.fixture(autouse=True)
-def default_structlog() -> Iterator[None]:
-    # configure_logging changes structlog for the whole process; put it back for later tests.
-    yield
-    structlog.reset_defaults()
 
 
 def _log_one_event(stream: io.StringIO) -> str:

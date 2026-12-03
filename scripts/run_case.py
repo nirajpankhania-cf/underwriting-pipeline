@@ -15,6 +15,7 @@ A rerun of a case replaces its case file and starts its trace afresh.
 """
 
 import argparse
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from dotenv import load_dotenv
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
 from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
-from underwriting.llm import Completion, ModelClient, ModelTimeout, with_fallback
+from underwriting.llm import Completion, ModelClient, ModelTimeout, Sleep, with_fallback
 from underwriting.logging_setup import configure_logging
 from underwriting.openai_compat import OpenAICompatAdapter
 from underwriting.pipeline import run_case
@@ -61,21 +62,28 @@ class TimeoutInjector:
         return self.inner.complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
 
 
-def main() -> None:
+def main(
+    argv: list[str] | None = None,
+    *,
+    primary: ModelClient | None = None,
+    sleep: Sleep = time.sleep,
+) -> None:
+    """Run the case named in argv (default sys.argv) on Foundry, or on `primary` if given."""
     cases = load_cases()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", required=True, choices=sorted(cases), dest="case_id")
     parser.add_argument("--inject-timeout", choices=STAGES, metavar="AGENT", dest="inject")
     parser.add_argument("--cases-dir", type=Path, default=Path("cases"))
     parser.add_argument("--traces-dir", type=Path, default=Path("traces"))
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    load_dotenv()
+    if primary is None:  # .env configures the live model; a caller's own client needs neither
+        load_dotenv()
+        primary = FoundryAdapter()
     configure_logging()
     trace_path = args.traces_dir / f"{args.case_id}.jsonl"
     rerun = trace_path.exists()  # run_case removes it: a rerun never appends to the last run
 
-    primary: ModelClient = FoundryAdapter()
     if args.inject:
         primary = TimeoutInjector(primary, SYSTEM_PROMPTS[args.inject])
     client = with_fallback(primary, OpenAICompatAdapter)
@@ -87,6 +95,7 @@ def main() -> None:
         client,
         cases_dir=args.cases_dir,
         traces_dir=args.traces_dir,
+        sleep=sleep,
         overwrite=True,
     )
     if rerun:

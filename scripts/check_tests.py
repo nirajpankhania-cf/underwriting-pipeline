@@ -1,6 +1,6 @@
 """Scan tests/ against the aaa-unit-testing review checklist and print one line per finding.
 
-Usage: python scripts/check_tests.py   (exit code 1 when anything is found)
+Usage: python scripts/check_tests.py [directory]   (default tests/; exit code 1 on findings)
 
 Flags: docstrings, prints, imports from other test files, helpers without a leading underscore
 or with asserts, tests with no assert (unless a `# allow: <reason>` comment in the test says
@@ -10,6 +10,7 @@ test_real_ or lacking the slow and eval markers, a fast test below a slow one, a
 without section comments.
 """
 
+import argparse
 import ast
 import re
 import sys
@@ -110,10 +111,15 @@ def _check_file(path: Path) -> list[str]:
     return found
 
 
-def main() -> None:
-    findings = [
-        line for path in sorted(Path("tests").glob("test_*.py")) for line in _check_file(path)
-    ]
+def check(root: Path) -> list[str]:
+    """One line per finding in the test files under `root`."""
+    return [line for path in sorted(root.glob("test_*.py")) for line in _check_file(path)]
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=Path("tests"))
+    findings = check(parser.parse_args(argv).root)
     print("\n".join(findings) or "no findings")
     sys.exit(1 if findings else 0)
 
