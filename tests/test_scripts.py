@@ -6,6 +6,7 @@ from conftest import COMPLETE_REPLIES, ROOT, FakeClient, load_script
 
 RUN_CASE = load_script("run_case")
 COST_REPORT = load_script("cost_report")
+MUTATION_CHECK = load_script("mutation_check")
 
 SAMPLE_TRACES = ROOT / "docs" / "sample_traces"
 
@@ -159,3 +160,19 @@ def test_cost_report_script_empty_trace_file_exits_naming_it(tmp_path: Path) -> 
         COST_REPORT.main([str(empty)])
 
     assert exited.value.code == f"cost_report: {empty}: no trace entries"
+
+
+# ---------- scripts/mutation_check.py ----------
+
+
+def test_mutation_check_current_source_has_no_stale_mutation() -> None:
+    assert MUTATION_CHECK.stale(ROOT, MUTATION_CHECK.MUTATIONS) == []
+
+
+def test_mutation_check_moved_text_is_reported_stale(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    moved = MUTATION_CHECK.Mutation("x is two", "a.py", "x = 2", "x = 3")
+
+    found = MUTATION_CHECK.stale(tmp_path, [moved])
+
+    assert found == ["STALE     x is two: old text found 0 times in a.py"]
