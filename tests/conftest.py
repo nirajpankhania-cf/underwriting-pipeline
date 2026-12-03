@@ -487,9 +487,10 @@ def fast_test_isolation(
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.setenv("UNDERWRITING_MODEL", TEST_MODEL)
     monkeypatch.setenv("FALLBACK_MODEL", FALLBACK_TEST_MODEL)
-    monkeypatch.setattr(socket.socket, "connect", _no_network)
-    monkeypatch.setattr(socket.socket, "connect_ex", _no_network)
-    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+    # allow: sockets have no seam to pass a fake through, so the guard patches them
+    monkeypatch.setattr(socket.socket, "connect", _no_network)  # allow: as above
+    monkeypatch.setattr(socket.socket, "connect_ex", _no_network)  # allow: as above
+    monkeypatch.setattr(socket, "getaddrinfo", _no_network)  # allow: as above
     yield
     structlog.reset_defaults()  # a test that ran configure_logging changed it for the process
 

@@ -171,7 +171,9 @@ def unpriced_lines(tmp_path: Path) -> list[str]:
 
 
 def test_summarise_takes_case_id_model_env_from_the_entries(summary: CaseSummary) -> None:
-    assert (summary.case_id, summary.models, summary.env) == ("case-a", (MODEL,), "local-fake")
+    assert summary.case_id == "case-a"
+    assert summary.models == (MODEL,)
+    assert summary.env == "local-fake"
 
 
 def test_summarise_case_answered_by_fallback_lists_primary_first() -> None:
@@ -205,7 +207,11 @@ def test_summarise_orders_stages_as_the_pipeline_runs_them(summary: CaseSummary)
 def test_summarise_retried_stage_uses_successful_attempt_tokens(summary: CaseSummary) -> None:
     risk = summary.stages["risk_scoring"]
 
-    assert (risk.input_tokens, risk.output_tokens, risk.attempts) == (1300, 900, 2)
+    assert (risk.input_tokens, risk.output_tokens) == (1300, 900)
+
+
+def test_summarise_retried_stage_counts_both_attempts(summary: CaseSummary) -> None:
+    assert summary.stages["risk_scoring"].attempts == 2
 
 
 def test_summarise_retried_stage_prices_the_successful_attempt(summary: CaseSummary) -> None:

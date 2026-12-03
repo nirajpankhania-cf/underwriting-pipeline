@@ -24,6 +24,11 @@ from underwriting.state import (
 ESCALATION = Escalation(failed_stage="intake", error="boom", attempts=3)
 
 
+def _failed_fields(error: ValidationError) -> list[tuple[str | int, ...]]:
+    # Where validation failed, which says why without depending on Pydantic's wording.
+    return [tuple(detail["loc"]) for detail in error.errors()]
+
+
 def _without_mileage(missing_fields: list[str]) -> dict[str, Any]:
     # Priya's intake, which has no mileage, listing `missing_fields` as missing.
     return PRIYA.model_dump() | {"missing_fields": missing_fields}
@@ -113,15 +118,17 @@ def test_intake_output_missing_fields_differing_from_the_null_fields_raises(
 
 
 def test_enrichment_record_missing_as_of_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         EnrichmentRecord.model_validate(_record().model_dump(exclude={"as_of"}))
+
+    assert _failed_fields(raised.value) == [("as_of",)]
 
 
 # ---------- EnrichmentOutput ----------
 
 
 def test_enrichment_output_finding_citing_unknown_record_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="findings cite record_ids not in records"):
         EnrichmentOutput(
             records=[_record()],
             findings=[Finding(text="x", source_ids=["mvr-999"])],
@@ -130,7 +137,7 @@ def test_enrichment_output_finding_citing_unknown_record_raises() -> None:
 
 
 def test_enrichment_output_duplicate_record_ids_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="duplicate record_id"):
         EnrichmentOutput(records=[_record(), _record()], findings=[], data_gaps=[])
 
 
@@ -138,8 +145,10 @@ def test_enrichment_output_duplicate_record_ids_raises() -> None:
 
 
 def test_risk_factor_score_above_100_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         RiskFactor(name="claims", score=101, note="")
+
+    assert _failed_fields(raised.value) == [("score",)]
 
 
 # ---------- RiskOutput ----------
@@ -147,45 +156,62 @@ def test_risk_factor_score_above_100_raises() -> None:
 
 @pytest.mark.parametrize("score", [101, -1], ids=["above-100", "below-0"])
 def test_risk_output_overall_score_out_of_range_raises(score: int) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         RiskOutput.model_validate(_risk().model_dump() | {"overall_score": score})
+
+    assert _failed_fields(raised.value) == [("overall_score",)]
 
 
 def test_risk_output_assignment_after_construction_raises() -> None:
     # Sections are frozen: a section is written once.
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         _risk().overall_score = 99  # type: ignore[misc]
+
+    assert [error["type"] for error in raised.value.errors()] == ["frozen_instance"]
 
 
 # ---------- RecommendationOutput ----------
 
 
 def test_recommendation_output_unknown_decision_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         RecommendationOutput.model_validate({"decision": "maybe", "reasons": ["x"]})
+
+    assert _failed_fields(raised.value) == [("decision",)]
 
 
 def test_recommendation_output_empty_reasons_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         RecommendationOutput(decision="approve", reasons=[])
+
+    assert _failed_fields(raised.value) == [("reasons",)]
 
 
 # ---------- EnrichmentInput ----------
 
 
 def test_enrichment_input_risk_section_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         EnrichmentInput.model_validate({"intake": COMPLETE_PRIYA, "risk": _risk()})
+
+    assert _failed_fields(raised.value) == [("risk",)]
 
 
 # ---------- RecommendationInput ----------
 
 
 def test_recommendation_input_whole_enrichment_section_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         RecommendationInput.model_validate(
-            {"intake": COMPLETE_PRIYA, "enrichment": _enrichment(), "risk": _risk()}
+            {
+                "intake": COMPLETE_PRIYA,
+                "findings": _enrichment().findings,
+                "enrichment": _enrichment(),
+                "risk": _risk(),
+            }
         )
+
+    assert _failed_fields(raised.value) == [("enrichment",)]
 
 
 # ---------- CaseRecord ----------
@@ -309,8 +335,10 @@ def test_checked_json_record_assigned_into_a_breach_raises() -> None:
 
 
 def test_case_record_unknown_field_raises() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         _case(notes="smuggled")
+
+    assert _failed_fields(raised.value) == [("notes",)]
 
 
 # ---------- CaseRecord.case_id ----------
@@ -340,5 +368,7 @@ def test_case_record_file_safe_case_id_accepted(case_id: str) -> None:
     ],
 )
 def test_case_record_case_id_unsafe_as_a_file_name_raises(case_id: str) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         _case(case_id=case_id)
+
+    assert _failed_fields(raised.value) == [("case_id",)]

@@ -475,7 +475,9 @@ def test_call_llm_truncated_reply_traces_invalid_output_with_its_text_plus_token
 
     first, _ = read_trace(trace.path)
 
-    assert (first.status, first.output, first.tokens_used) == ("invalid_output", ANSWER_REPLY, 30)
+    assert first.status == "invalid_output"
+    assert first.output == ANSWER_REPLY
+    assert first.tokens_used == 30
 
 
 def test_call_llm_context_allowing_the_verdict_passes_the_gate(
@@ -517,7 +519,7 @@ def test_call_llm_without_model_name_raises_key_error(
 ) -> None:
     monkeypatch.delenv("UNDERWRITING_MODEL")
 
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="UNDERWRITING_MODEL"):
         ask(FakeClient("{}"), trace, backoff_waits.append)
 
 
@@ -526,7 +528,7 @@ def test_call_llm_without_model_name_writes_no_trace(
 ) -> None:
     monkeypatch.delenv("UNDERWRITING_MODEL")
 
-    with pytest.raises(KeyError):
+    with pytest.raises(KeyError, match="UNDERWRITING_MODEL"):
         ask(FakeClient("{}"), trace, backoff_waits.append)
 
     assert not trace.path.exists()

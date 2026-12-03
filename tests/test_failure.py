@@ -176,7 +176,9 @@ def test_run_case_one_timeout_in_risk_scoring_traces_the_failed_attempt_without_
 
     first, _ = read_entries(tmp_path, "risk_scoring")
 
-    assert (first["output"], first["tokens_used"], first["error"]) == (None, 0, TIMEOUT_ERROR)
+    assert first["output"] is None
+    assert first["tokens_used"] == 0
+    assert first["error"] == TIMEOUT_ERROR
 
 
 @pytest.mark.parametrize(
@@ -406,7 +408,7 @@ def test_run_case_saves_each_section_before_the_next_stage_starts(
         pytest.param(RECOMMENDATION_FAILED, id="recommendation_failed"),
     ],
 )
-def test_run_case_saves_the_record_it_returns(
+def test_run_case_retried_or_failed_case_saves_the_record_it_returns(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
     record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
@@ -449,9 +451,8 @@ def test_run_case_one_timeout_in_risk_scoring_logs_one_retry(
 
     (retry,) = named(events, "llm_retry")
 
-    assert (retry["agent"], retry["attempt"], retry["wait_s"], retry["error"]) == (
-        "risk_scoring_agent", 1, 1.0, "ModelTimeout",
-    )  # fmt: skip
+    expected = {"agent": "risk_scoring_agent", "attempt": 1, "wait_s": 1.0, "error": "ModelTimeout"}
+    assert {key: retry[key] for key in expected} == expected
 
 
 def test_run_case_risk_scoring_failing_three_times_logs_a_retry_per_wait(
@@ -492,10 +493,13 @@ def test_run_case_risk_scoring_failing_three_times_logs_the_escalation_as_an_err
 
     (escalated,) = named(events, "case_escalated")
 
-    assert (escalated["log_level"], escalated["failed_stage"], escalated["attempts"]) == (
-        "error", "risk_scoring", 3,
-    )  # fmt: skip
-    assert escalated["reason"] == TIMEOUT_ERROR
+    expected = {
+        "log_level": "error",
+        "failed_stage": "risk_scoring",
+        "attempts": 3,
+        "reason": TIMEOUT_ERROR,
+    }
+    assert {key: escalated[key] for key in expected} == expected
 
 
 def test_run_case_risk_scoring_failing_three_times_logs_no_stage_after_the_failure(

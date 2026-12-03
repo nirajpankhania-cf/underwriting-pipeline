@@ -263,8 +263,10 @@ def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
 
 
 def test_run_case_path_like_case_id_raises(tmp_path: Path, client: FakeClient) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as raised:
         _run_escaping_case(tmp_path, client)
+
+    assert [error["loc"] for error in raised.value.errors()] == [("case_id",)]
 
 
 def test_run_case_path_like_case_id_writes_nothing(tmp_path: Path, client: FakeClient) -> None:

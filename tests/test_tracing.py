@@ -30,7 +30,7 @@ def _failed_attempt(trace: StageTrace) -> None:
 
 def _attempt_taking(trace: StageTrace, seconds: float) -> None:
     with trace.attempt(model="test-model", prompt_version="v1", input="x", source_ids=[]):
-        time.sleep(seconds)
+        time.sleep(seconds)  # allow: real elapsed time is what duration_ms measures
 
 
 def _cut_off_after_one_entry(path: Path) -> None:

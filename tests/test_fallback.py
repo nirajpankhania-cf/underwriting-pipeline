@@ -156,7 +156,9 @@ def test_call_llm_fallback_answering_on_its_retry_traces_the_ok_attempt_number(
     ask(FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append)
 
     last = read_trace(trace.path)[-1]
-    assert (last.attempt, last.status, last.model) == (attempt, "ok", FALLBACK)
+
+    expected = {"attempt": attempt, "status": "ok", "model": FALLBACK}
+    assert last.model_dump(include=set(expected)) == expected
 
 
 @pytest.mark.parametrize("primary_replies", PRIMARY_FAILURES)
@@ -202,9 +204,9 @@ def test_call_llm_fallback_logs_one_warning_naming_both_models(
         ask(client, trace, backoff_waits.append)
 
     (event,) = named(events, "llm_fallback")
-    assert (event["log_level"], event["failed_model"], event["fallback_model"]) == (
-        "warning", "test-model", FALLBACK,
-    )  # fmt: skip
+
+    expected = {"log_level": "warning", "failed_model": "test-model", "fallback_model": FALLBACK}
+    assert {key: event[key] for key in expected} == expected
     assert event["error"].startswith("ModelTimeout: Request timed out")
 
 
@@ -286,9 +288,12 @@ def test_run_case_fallback_answering_logs_one_llm_fallback_for_the_stage(
 
     (event,) = named(events, "llm_fallback")
 
-    assert (event["agent"], event["failed_model"], event["fallback_model"]) == (
-        "risk_scoring_agent", "test-model", FALLBACK,
-    )  # fmt: skip
+    expected = {
+        "agent": "risk_scoring_agent",
+        "failed_model": "test-model",
+        "fallback_model": FALLBACK,
+    }
+    assert {key: event[key] for key in expected} == expected
 
 
 def test_run_case_both_failing_records_six_attempts_with_the_fallback_error(
@@ -307,7 +312,9 @@ def test_run_case_both_failing_refers_the_case_without_a_risk_score(
 ) -> None:
     record, _ = unrescued_case
 
-    assert (record.status, record.decision, record.risk) == ("escalated", "refer", None)
+    assert record.status == "escalated"
+    assert record.decision == "refer"
+    assert record.risk is None
 
 
 def test_run_case_both_failing_skips_the_recommendation_stage(unrescued_case: Outcome) -> None:
