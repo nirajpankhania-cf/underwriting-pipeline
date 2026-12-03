@@ -1,4 +1,3 @@
-import json
 import os
 import re
 from contextlib import suppress
@@ -15,13 +14,13 @@ from conftest import (
     PRIYA_RECORD_IDS,
     REPLIES,
     FakeClient,
+    Outcome,
     named,
     read_case,
     read_entries,
     run_pipeline,
 )
 from pydantic import ValidationError
-from structlog.typing import EventDict
 
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
@@ -96,13 +95,6 @@ DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
 ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
 
-Outcome = tuple[CaseRecord, list[EventDict]]
-
-
-@pytest.fixture(autouse=True)
-def _fake_model(fake_model_name: None) -> None:
-    pass
-
 
 @pytest.fixture
 def client() -> FakeClient:
@@ -125,10 +117,6 @@ def priced_outcome(
 def _run_escaping_case(tmp_path: Path, client: FakeClient) -> None:
     # Joined to cases_dir as it stands, this id would put the file one folder up.
     run_case("../escaped", APPLICATION, client, cases_dir=tmp_path / "cases", traces_dir=tmp_path)
-
-
-def _sent(client: FakeClient, call: int) -> Any:
-    return json.loads(client.calls[call]["user"])
 
 
 # ---------- run_case: trace ----------
@@ -386,7 +374,7 @@ def test_run_case_sends_enrichment_the_saved_intake(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 1)["intake"] == saved["intake"]  # the agent adds the records it looked up
+    assert client.sent(1)["intake"] == saved["intake"]  # the agent adds the records it looked up
 
 
 def test_run_case_sends_risk_scoring_the_saved_intake_plus_enrichment(
@@ -394,7 +382,7 @@ def test_run_case_sends_risk_scoring_the_saved_intake_plus_enrichment(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 2) == {"intake": saved["intake"], "enrichment": saved["enrichment"]}
+    assert client.sent(2) == {"intake": saved["intake"], "enrichment": saved["enrichment"]}
 
 
 def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
@@ -402,7 +390,7 @@ def test_run_case_sends_recommendation_the_saved_intake_findings_risk(
 ) -> None:
     saved = read_case(tmp_path).model_dump(mode="json")
 
-    assert _sent(client, 3) == {
+    assert client.sent(3) == {
         "intake": saved["intake"],
         "findings": saved["enrichment"]["findings"],
         "risk": saved["risk"],
@@ -481,9 +469,9 @@ def test_run_case_priced_model_logs_total_cost_usd_on_case_completed(
 
 
 @pytest.fixture
-def live_client(client: FakeClient) -> FakeClient:
-    client.live = True  # traced as local-live, as FoundryAdapter is
-    return client
+def live_client() -> FakeClient:
+    # Traced as local-live, as FoundryAdapter is.
+    return FakeClient(*REPLIES, input_tokens=100, output_tokens=40, live=True)
 
 
 def test_run_case_live_unpriced_model_warns_once_naming_it(

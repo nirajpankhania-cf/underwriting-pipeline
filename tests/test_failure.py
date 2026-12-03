@@ -8,9 +8,11 @@ from conftest import (
     COMPLETE_REPLIES,
     EXPECTED_RISK,
     INTAKE_REPLY,
-    RECOMMENDATION_REPLY,
+    RISK_FAILED,
     RISK_REPLY,
+    RISK_RETRIED,
     FakeClient,
+    Replies,
     connection_error,
     named,
     read_case,
@@ -22,15 +24,11 @@ from conftest import (
 from structlog.typing import EventDict
 
 from underwriting.llm import Completion
-from underwriting.state import CaseRecord, Escalation, Stage
-
-Replies = tuple[str | Exception, ...]
+from underwriting.state import STAGES, CaseRecord, Escalation, Stage
 
 # Scripted replies, one per model call. A timeout is one failed attempt. The case is complete,
 # so it is approved when every stage answers and a refer below can only come from the failure.
 OK_TO_RISK: Replies = COMPLETE_REPLIES[:2]
-RISK_RETRIED: Replies = OK_TO_RISK + (timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
-RISK_FAILED: Replies = OK_TO_RISK + (timeout(), timeout(), timeout())
 INTAKE_FAILED: Replies = ("not json", "not json", "not json")
 RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(), timeout())
 
@@ -39,7 +37,6 @@ RECOMMENDATION_FAILED: Replies = OK_TO_RISK + (RISK_REPLY, timeout(), timeout(),
 NAME_AS_LICENCE_YEARS = INTAKE_REPLY.replace('"licence_years": 12', '"licence_years": "Priya"')
 INTAKE_SCHEMA_INVALID: Replies = (NAME_AS_LICENCE_YEARS,) * 3
 
-STAGES = ("intake", "enrichment", "risk_scoring", "recommendation")
 SECTIONS = ("intake", "enrichment", "risk", "recommendation")
 
 TIMEOUT_ERROR = f"ModelTimeout: {timeout()}"
@@ -74,11 +71,6 @@ EVERY_CRASH = [
     pytest.param((*COMPLETE_REPLIES[:index], CRASH), stage, id=stage)
     for index, stage in enumerate(STAGES)
 ]
-
-
-@pytest.fixture(autouse=True)
-def fake_model(fake_model_name: None) -> None:
-    pass
 
 
 def _attempts(entries: list[dict[str, Any]]) -> list[tuple[str, int, str]]:

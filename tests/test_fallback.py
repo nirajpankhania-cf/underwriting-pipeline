@@ -2,10 +2,15 @@ from pathlib import Path
 
 import pytest
 from conftest import (
-    COMPLETE_REPLIES,
+    ANSWER,
+    ANSWER_REPLY,
     RECOMMENDATION_REPLY,
+    RISK_FAILED,
     RISK_REPLY,
+    RISK_RETRIED,
     FakeClient,
+    Outcome,
+    ask,
     connection_error,
     named,
     read_case,
@@ -14,41 +19,31 @@ from conftest import (
     run_pipeline,
     timeout,
 )
-from pydantic import BaseModel
 from structlog.testing import capture_logs
-from structlog.typing import EventDict
 
 from underwriting.llm import (
     AgentFailure,
     FallbackClient,
-    LLMClient,
     ModelClient,
-    Sleep,
-    call_llm,
     detect_env,
     with_fallback,
 )
-from underwriting.state import CaseRecord, Escalation
+from underwriting.state import Escalation
 from underwriting.tracing import StageTrace, read_trace
 
-pytestmark = pytest.mark.usefixtures("fake_model_name")
-
-GOOD = '{"verdict": "approve"}'
 FALLBACK = "fallback-test"
 THREE_TIMEOUTS = (timeout(), timeout(), timeout())
 THREE_CONNECTION_ERRORS = (connection_error(), connection_error(), connection_error())
 
 # Primary replies for Priya's complete case, which is approved when the primary answers every
-# stage: intake and enrichment answer, risk scoring times out three times. Every stage starts
-# on the primary, so recommendation answers from it after a rescue.
-RISK_FAILED = (*COMPLETE_REPLIES[:2], *THREE_TIMEOUTS)
+# stage: risk scoring times out three times on it. Every stage starts on the primary, so the
+# recommendation answers from it after a rescue.
 RISK_RESCUED = (*RISK_FAILED, RECOMMENDATION_REPLY)
-RISK_RETRIED = (*COMPLETE_REPLIES[:2], timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
 
 # The fallback answering after one or two failures of its own, and the attempt it answers on.
 FALLBACK_RETRIED = [
-    pytest.param((timeout(), GOOD), 5, id="attempt-5"),
-    pytest.param((timeout(), timeout(), GOOD), 6, id="attempt-6"),
+    pytest.param((timeout(), ANSWER_REPLY), 5, id="attempt-5"),
+    pytest.param((timeout(), timeout(), ANSWER_REPLY), 6, id="attempt-6"),
 ]
 
 # The primary running out of attempts in each retryable way but a timeout.
@@ -57,51 +52,30 @@ PRIMARY_FAILURES = [
     pytest.param(THREE_CONNECTION_ERRORS, id="unavailable"),
 ]
 
-Run = tuple[CaseRecord, list[EventDict]]
-
-
-class Answer(BaseModel):
-    verdict: str
-
-
-def _ask(client: LLMClient, trace: StageTrace, sleep: Sleep) -> Answer:
-    return call_llm(
-        client,
-        system="sys",
-        user="usr",
-        output_model=Answer,
-        max_tokens=64,
-        trace=trace,
-        prompt_version="answer-v1",
-        sleep=sleep,
-    ).output
-
 
 def _never_built() -> ModelClient:
     raise AssertionError("the fallback must not be built when the flag is off")
 
 
 @pytest.fixture
-def both_failed(
-    trace: StageTrace, backoff_waits: list[float], fake_model_name: None
-) -> AgentFailure:
+def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
     client = FallbackClient(
         FakeClient(*THREE_TIMEOUTS), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
     )
     with pytest.raises(AgentFailure) as raised:
-        _ask(client, trace, backoff_waits.append)
+        ask(client, trace, backoff_waits.append)
     return raised.value
 
 
 @pytest.fixture
-def rescued_case(tmp_path: Path, backoff_waits: list[float], fake_model_name: None) -> Run:
+def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Outcome:
     # Risk scoring fails three times on the primary, then the fallback answers it.
     client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=FALLBACK))
     return run_pipeline(tmp_path, client, backoff_waits.append)
 
 
 @pytest.fixture
-def unrescued_case(tmp_path: Path, backoff_waits: list[float], fake_model_name: None) -> Run:
+def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Outcome:
     # Risk scoring fails three times on the primary and three more on the fallback.
     client = FallbackClient(
         FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
@@ -115,9 +89,9 @@ def unrescued_case(tmp_path: Path, backoff_waits: list[float], fake_model_name: 
 def test_call_llm_primary_failing_three_times_returns_the_fallback_answer(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(ANSWER_REPLY, model=FALLBACK))
 
-    assert _ask(client, trace, backoff_waits.append) == Answer(verdict="approve")
+    assert ask(client, trace, backoff_waits.append) == ANSWER
 
 
 def test_call_llm_primary_answering_never_calls_the_fallback(
@@ -125,7 +99,7 @@ def test_call_llm_primary_answering_never_calls_the_fallback(
 ) -> None:
     fallback = FakeClient(model=FALLBACK)  # no replies: a call would raise
 
-    _ask(FallbackClient(FakeClient(timeout(), GOOD), fallback), trace, backoff_waits.append)
+    ask(FallbackClient(FakeClient(timeout(), ANSWER_REPLY), fallback), trace, backoff_waits.append)
 
     assert fallback.calls == []
 
@@ -133,10 +107,10 @@ def test_call_llm_primary_answering_never_calls_the_fallback(
 def test_call_llm_primary_rejecting_the_request_never_calls_the_fallback(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    fallback = FakeClient(GOOD, model=FALLBACK)
+    fallback = FakeClient(ANSWER_REPLY, model=FALLBACK)
 
     with pytest.raises(AgentFailure):
-        _ask(FallbackClient(FakeClient(rejected()), fallback), trace, backoff_waits.append)
+        ask(FallbackClient(FakeClient(rejected()), fallback), trace, backoff_waits.append)
 
     assert fallback.calls == []
 
@@ -144,9 +118,9 @@ def test_call_llm_primary_rejecting_the_request_never_calls_the_fallback(
 def test_call_llm_fallback_answer_traces_attempt_four_with_the_fallback_model(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(ANSWER_REPLY, model=FALLBACK))
 
-    _ask(client, trace, backoff_waits.append)
+    ask(client, trace, backoff_waits.append)
 
     assert [(e.attempt, e.status, e.model) for e in read_trace(trace.path)] == [
         (1, "timeout", "test-model"),
@@ -165,11 +139,9 @@ def test_call_llm_fallback_answering_on_its_retry_returns_its_answer(
 ) -> None:
     fallback = FakeClient(*fallback_replies, model=FALLBACK)
 
-    answer = _ask(
-        FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append
-    )
+    answer = ask(FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append)
 
-    assert answer == Answer(verdict="approve")
+    assert answer == ANSWER
 
 
 @pytest.mark.parametrize(("fallback_replies", "attempt"), FALLBACK_RETRIED)
@@ -181,7 +153,7 @@ def test_call_llm_fallback_answering_on_its_retry_traces_the_ok_attempt_number(
 ) -> None:
     fallback = FakeClient(*fallback_replies, model=FALLBACK)
 
-    _ask(FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append)
+    ask(FallbackClient(FakeClient(*THREE_TIMEOUTS), fallback), trace, backoff_waits.append)
 
     last = read_trace(trace.path)[-1]
     assert (last.attempt, last.status, last.model) == (attempt, "ok", FALLBACK)
@@ -191,9 +163,9 @@ def test_call_llm_fallback_answering_on_its_retry_traces_the_ok_attempt_number(
 def test_call_llm_primary_failing_without_a_timeout_returns_the_fallback_answer(
     trace: StageTrace, backoff_waits: list[float], primary_replies: tuple[str | Exception, ...]
 ) -> None:
-    client = FallbackClient(FakeClient(*primary_replies), FakeClient(GOOD, model=FALLBACK))
+    client = FallbackClient(FakeClient(*primary_replies), FakeClient(ANSWER_REPLY, model=FALLBACK))
 
-    assert _ask(client, trace, backoff_waits.append) == Answer(verdict="approve")
+    assert ask(client, trace, backoff_waits.append) == ANSWER
 
 
 def test_call_llm_both_failing_traces_attempts_four_to_six_with_the_fallback_model(
@@ -224,10 +196,10 @@ def test_call_llm_both_failing_backs_off_per_model_with_no_wait_before_attempt_f
 def test_call_llm_fallback_logs_one_warning_naming_both_models(
     trace: StageTrace, backoff_waits: list[float]
 ) -> None:
-    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(GOOD, model=FALLBACK))
+    client = FallbackClient(FakeClient(*THREE_TIMEOUTS), FakeClient(ANSWER_REPLY, model=FALLBACK))
 
     with capture_logs() as events:
-        _ask(client, trace, backoff_waits.append)
+        ask(client, trace, backoff_waits.append)
 
     (event,) = named(events, "llm_fallback")
     assert (event["log_level"], event["failed_model"], event["fallback_model"]) == (
@@ -263,14 +235,14 @@ def test_run_case_primary_retried_once_approves_the_case(
     assert record.decision == "approve"
 
 
-def test_run_case_fallback_answering_risk_scoring_completes_the_case(rescued_case: Run) -> None:
+def test_run_case_fallback_answering_risk_scoring_completes_the_case(rescued_case: Outcome) -> None:
     record, _ = rescued_case
 
     assert (record.status, record.escalation) == ("completed", None)
 
 
 def test_run_case_fallback_answering_risk_scoring_refers_the_recommended_approve(
-    rescued_case: Run,
+    rescued_case: Outcome,
 ) -> None:
     record, _ = rescued_case
 
@@ -281,13 +253,13 @@ def test_run_case_fallback_answering_risk_scoring_refers_the_recommended_approve
 
 
 def test_run_case_fallback_answering_risk_scoring_saves_it_in_fallback_stages(
-    rescued_case: Run, tmp_path: Path
+    rescued_case: Outcome, tmp_path: Path
 ) -> None:
     assert read_case(tmp_path).fallback_stages == ["risk_scoring"]
 
 
 def test_run_case_fallback_answering_traces_each_attempt_with_its_model(
-    rescued_case: Run, tmp_path: Path
+    rescued_case: Outcome, tmp_path: Path
 ) -> None:
     entries = read_entries(tmp_path, "risk_scoring")
 
@@ -300,7 +272,7 @@ def test_run_case_fallback_answering_traces_each_attempt_with_its_model(
 
 
 def test_run_case_after_a_fallback_answer_the_next_stage_starts_on_the_primary(
-    rescued_case: Run, tmp_path: Path
+    rescued_case: Outcome, tmp_path: Path
 ) -> None:
     entries = read_entries(tmp_path, "recommendation")
 
@@ -308,7 +280,7 @@ def test_run_case_after_a_fallback_answer_the_next_stage_starts_on_the_primary(
 
 
 def test_run_case_fallback_answering_logs_one_llm_fallback_for_the_stage(
-    rescued_case: Run,
+    rescued_case: Outcome,
 ) -> None:
     _, events = rescued_case
 
@@ -320,7 +292,7 @@ def test_run_case_fallback_answering_logs_one_llm_fallback_for_the_stage(
 
 
 def test_run_case_both_failing_records_six_attempts_with_the_fallback_error(
-    unrescued_case: Run,
+    unrescued_case: Outcome,
 ) -> None:
     record, _ = unrescued_case
     expected = Escalation(
@@ -330,20 +302,22 @@ def test_run_case_both_failing_records_six_attempts_with_the_fallback_error(
     assert record.escalation == expected
 
 
-def test_run_case_both_failing_refers_the_case_without_a_risk_score(unrescued_case: Run) -> None:
+def test_run_case_both_failing_refers_the_case_without_a_risk_score(
+    unrescued_case: Outcome,
+) -> None:
     record, _ = unrescued_case
 
     assert (record.status, record.decision, record.risk) == ("escalated", "refer", None)
 
 
-def test_run_case_both_failing_skips_the_recommendation_stage(unrescued_case: Run) -> None:
+def test_run_case_both_failing_skips_the_recommendation_stage(unrescued_case: Outcome) -> None:
     record, _ = unrescued_case
 
     assert (record.stage_status["recommendation"], record.recommendation) == ("skipped", None)
 
 
 def test_run_case_both_failing_traces_six_risk_scoring_attempts(
-    unrescued_case: Run, tmp_path: Path
+    unrescued_case: Outcome, tmp_path: Path
 ) -> None:
     entries = read_entries(tmp_path, "risk_scoring")
 
@@ -354,7 +328,7 @@ def test_run_case_both_failing_traces_six_risk_scoring_attempts(
 
 
 def test_run_case_both_failing_leaves_fallback_stages_empty(
-    unrescued_case: Run, tmp_path: Path
+    unrescued_case: Outcome, tmp_path: Path
 ) -> None:
     assert read_case(tmp_path).fallback_stages == []
 
@@ -418,7 +392,6 @@ def test_with_fallback_flag_one_pairs_the_primary_with_the_built_fallback(
 
 
 def test_detect_env_fallback_client_follows_the_primary() -> None:
-    live = FakeClient(model=FALLBACK)
-    live.live = True
+    live = FakeClient(model=FALLBACK, live=True)
 
     assert detect_env(FallbackClient(FakeClient(), live)) == "local-fake"

@@ -1,34 +1,45 @@
 """Shared data, fakes, helpers and fixtures for the whole test suite.
 
-Data. One applicant, Priya Shah, runs through every fast test. APPLICATION is her raw
+Test files import what they need from here by name and keep file-local data at their own
+top; they never import from each other. The sections below, in order:
+
+Priya's case. One applicant, Priya Shah, runs through every fast test. APPLICATION is her raw
 application, INTAKE_REPLY the canned intake answer and PRIYA the IntakeOutput it parses to.
 ENRICHMENT_REPLY, RISK_REPLY and RECOMMENDATION_REPLY are the canned answers of the later
 agents for her, and EXPECTED_RISK is what RISK_REPLY parses to. The intake reply reports
 policy.annual_mileage as missing, so the decision rule turns the canned "approve" into "refer"
 whenever REPLIES runs through the pipeline. COMPLETE_REPLIES is the same case with the mileage
-given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parsed intake. Test
-files import these by name and keep file-local data at their own top.
+given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parsed intake.
 
-Fakes. FakeClient stands in for FoundryAdapter behind the model port: each scripted reply,
-text, Completion or exception, is used once in order, and every complete() call is recorded
-in `calls`. A Completion is returned as it is, so a test can set its stop_reason. Its model
-is UNDERWRITING_MODEL unless `model=` names another, as a fallback fake does.
-timeout(), connection_error() and rejected() build the port's three failures.
+Failures. timeout(), connection_error() and rejected() build the port's three failures.
+RISK_RETRIED and RISK_FAILED script COMPLETE_REPLIES with risk scoring timing out once, or
+three times so the case escalates.
 
-Pipeline helpers. run_pipeline runs one case through run_case with a fake client and captures
-the structlog events. read_entries and read_case read back what the run wrote to disk, and
-named filters captured events by name.
+The fake model client. FakeClient stands in for an adapter behind the model port: each
+scripted reply, text, Completion or exception, is used once in order, and a call with no reply
+left raises, so a test never has to count calls to know none was extra. Every complete() call
+is recorded in `calls`, and sent() reads back the JSON user message of one of them.
+
+call_llm. Answer is a small output model, ANSWER_REPLY a reply that fits it and ANSWER what it
+parses to; ask() makes one call_llm call for it. make_trace builds a stage trace outside the
+pipeline.
+
+Model adapters. Each real adapter is built over an SDK whose HTTP goes to a handler in the
+test, never to a socket: foundry_adapter() and openai_compat_adapter() take a handler, and
+answering(), timing_out, refusing_connection and failing_with() build the handlers.
+
+The pipeline. run_pipeline runs one case through run_case with a fake client and captures the
+structlog events. read_entries and read_case read back what the run wrote to disk; named
+filters the captured events by name.
 
 Fixtures. `trace` writes to a throwaway file. `backoff_waits` collects the waits a test passes
-as `sleep=backoff_waits.append`, so nothing sleeps. `fake_model_name` names the model and
-clears CI for tests that use a fake client; real-model tests must not request it.
-
-Isolation. Every fast test runs with no network and none of the real keys: an autouse fixture
-removes the model, fallback and CI variables from the environment and makes any socket
+as `sleep=backoff_waits.append`, so nothing sleeps. fast_test_isolation runs for every fast
+test: it removes every ANTHROPIC_, OPENAI_, FALLBACK_ and UNDERWRITING_ variable and CI from
+the environment, names the fake models (TEST_MODEL, FALLBACK_TEST_MODEL), and makes any socket
 connection or name lookup raise NetworkBlocked. Slow tests are left alone.
 
-Real-model tests. Plain `pytest` deselects slow tests (pyproject addopts); `pytest -m slow`
-runs them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test
+Collection. Plain `pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs
+them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test
 marked fallback skips when FALLBACK_API_KEY is not set, and every other eval test skips when
 ANTHROPIC_FOUNDRY_API_KEY is not set.
 """
@@ -36,24 +47,33 @@ ANTHROPIC_FOUNDRY_API_KEY is not set.
 import json
 import os
 import socket
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from typing import Any, NoReturn
 
+import httpx2
 import pytest
+from anthropic import AnthropicFoundry
 from dotenv import load_dotenv
+from openai import OpenAI
+from pydantic import BaseModel
 from structlog.contextvars import merge_contextvars
 from structlog.testing import capture_logs
 from structlog.typing import EventDict
 
+from underwriting.foundry import FoundryAdapter
 from underwriting.llm import (
     Completion,
     LLMClient,
+    ModelClient,
     ModelRejected,
     ModelTimeout,
     ModelUnavailable,
     Sleep,
+    call_llm,
 )
+from underwriting.openai_compat import OpenAICompatAdapter
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -65,6 +85,8 @@ from underwriting.state import (
     Vehicle,
 )
 from underwriting.tracing import StageTrace
+
+# ---------- Priya's case ----------
 
 CASE_ID = "case-001"
 
@@ -161,6 +183,9 @@ COMPLETE_PRIYA = IntakeOutput(
 )
 
 
+# ---------- failures ----------
+
+
 def timeout() -> ModelTimeout:
     """What an adapter raises when a call exceeds its timeout."""
     return ModelTimeout("Request timed out.")
@@ -176,10 +201,22 @@ def rejected() -> ModelRejected:
     return ModelRejected("Error code: 401 - invalid api key")
 
 
-class FakeClient:
-    """Replaces FoundryAdapter in tests. Each reply is used once, in order."""
+Replies = tuple[str | Completion | Exception, ...]
 
-    live = False
+# COMPLETE_REPLIES with risk scoring timing out once, then answering; and three times, so the
+# case escalates before the recommendation.
+RISK_RETRIED: Replies = (*COMPLETE_REPLIES[:2], timeout(), RISK_REPLY, RECOMMENDATION_REPLY)
+RISK_FAILED: Replies = (*COMPLETE_REPLIES[:2], timeout(), timeout(), timeout())
+
+
+# ---------- the fake model client ----------
+
+TEST_MODEL = "test-model"  # UNDERWRITING_MODEL in every fast test
+FALLBACK_TEST_MODEL = "fallback-test"  # FALLBACK_MODEL in every fast test
+
+
+class FakeClient:
+    """Replaces an adapter in tests. Each reply is used once, in order."""
 
     def __init__(
         self,
@@ -187,12 +224,14 @@ class FakeClient:
         input_tokens: int = 10,
         output_tokens: int = 20,
         model: str | None = None,
+        live: bool = False,
     ) -> None:
         self.calls: list[dict[str, Any]] = []
         self.replies = list(replies)
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
         self.model_name = model
+        self.live = live  # True stands in for a real adapter, whose calls leave the machine
 
     @property
     def model(self) -> str:
@@ -212,6 +251,36 @@ class FakeClient:
             return reply
         return Completion(reply, self.input_tokens, self.output_tokens, self.model)
 
+    def sent(self, call: int = 0) -> Any:
+        """The JSON user message of one call, the first by default."""
+        return json.loads(self.calls[call]["user"])
+
+
+# ---------- call_llm ----------
+
+
+class Answer(BaseModel):
+    verdict: str
+    score: int
+
+
+ANSWER_REPLY = '{"verdict": "approve", "score": 7}'
+ANSWER = Answer(verdict="approve", score=7)  # what ANSWER_REPLY parses to
+
+
+def ask(client: LLMClient, trace: StageTrace, sleep: Sleep) -> Answer:
+    """One call_llm call for an Answer, with fixed prompts and limits."""
+    return call_llm(
+        client,
+        system="sys",
+        user="usr",
+        output_model=Answer,
+        max_tokens=64,
+        trace=trace,
+        prompt_version="answer-v1",
+        sleep=sleep,
+    ).output
+
 
 def make_trace(path: Path) -> StageTrace:
     """A stage trace for a single agent call outside the pipeline, written to `path`."""
@@ -227,6 +296,93 @@ def make_trace(path: Path) -> StageTrace:
     )
 
 
+# ---------- model adapters ----------
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+# What Foundry returns for "Underwriting" split over two text blocks, 11 tokens in and 5 out.
+FOUNDRY_REPLY: dict[str, Any] = {
+    "id": "msg_fake",
+    "type": "message",
+    "role": "assistant",
+    "model": TEST_MODEL,
+    "content": [{"type": "text", "text": "Under"}, {"type": "text", "text": "writing"}],
+    "stop_reason": "end_turn",
+    "stop_sequence": None,
+    "usage": {"input_tokens": 11, "output_tokens": 5},
+}
+
+# What an OpenAI-compatible host returns for "Underwriting", 11 tokens in and 5 out.
+OPENAI_REPLY: dict[str, Any] = {
+    "id": "chatcmpl-fake",
+    "object": "chat.completion",
+    "created": 0,
+    "model": FALLBACK_TEST_MODEL,
+    "choices": [
+        {
+            "index": 0,
+            "message": {"role": "assistant", "content": "Underwriting"},
+            "finish_reason": "stop",
+        }
+    ],
+    "usage": {"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16},
+}
+
+
+def _http(handler: Handler) -> httpx2.Client:
+    return httpx2.Client(transport=httpx2.MockTransport(handler))
+
+
+def foundry_adapter(handler: Handler) -> FoundryAdapter:
+    """A FoundryAdapter on the real SDK, whose requests go to `handler`."""
+    sdk = AnthropicFoundry(
+        api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=_http(handler)
+    )
+    return FoundryAdapter(sdk)
+
+
+def openai_compat_adapter(handler: Handler) -> OpenAICompatAdapter:
+    """An OpenAICompatAdapter on the real SDK, whose requests go to `handler`."""
+    sdk = OpenAI(
+        api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=_http(handler)
+    )
+    return OpenAICompatAdapter(sdk)
+
+
+def complete(adapter: ModelClient) -> Completion:
+    """One call with fixed prompts and limits."""
+    return adapter.complete(system="sys", user="usr", max_tokens=64, timeout=30.0)
+
+
+def answering(body: dict[str, Any], sent: list[httpx2.Request] | None = None) -> Handler:
+    """A host that answers 200 with `body`, noting each request in `sent` when given."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if sent is not None:
+            sent.append(request)
+        return httpx2.Response(200, json=body)
+
+    return handler
+
+
+def timing_out(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def refusing_connection(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("refused", request=request)
+
+
+def failing_with(status: int) -> Handler:
+    """A host that answers every request with an error status."""
+    return lambda request: httpx2.Response(status, json={"error": "refused"})
+
+
+# ---------- the pipeline ----------
+
+Outcome = tuple[CaseRecord, list[EventDict]]
+
+
 def run_pipeline(
     tmp_path: Path,
     client: LLMClient,
@@ -234,7 +390,7 @@ def run_pipeline(
     *,
     application: dict[str, Any] = APPLICATION,
     overwrite: bool = False,
-) -> tuple[CaseRecord, list[EventDict]]:
+) -> Outcome:
     """Run an application, Priya's by default, through run_case; return the record and events."""
     with capture_logs(processors=[merge_contextvars]) as events:
         record = run_case(
@@ -266,6 +422,9 @@ def named(events: list[EventDict], name: str) -> list[EventDict]:
     return [event for event in events if event["event"] == name]
 
 
+# ---------- fixtures ----------
+
+
 @pytest.fixture
 def trace(tmp_path: Path) -> StageTrace:
     return make_trace(tmp_path / "trace.jsonl")
@@ -274,12 +433,6 @@ def trace(tmp_path: Path) -> StageTrace:
 @pytest.fixture
 def backoff_waits() -> list[float]:
     return []
-
-
-@pytest.fixture
-def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("UNDERWRITING_MODEL", "test-model")
-    monkeypatch.delenv("CI", raising=False)
 
 
 # Variables a fast test must not see: real keys and endpoints, the model and fallback settings.
@@ -301,9 +454,14 @@ def fast_test_isolation(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     for name in [name for name in os.environ if name.startswith(ISOLATED_PREFIXES)]:
         monkeypatch.delenv(name)
     monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setenv("UNDERWRITING_MODEL", TEST_MODEL)
+    monkeypatch.setenv("FALLBACK_MODEL", FALLBACK_TEST_MODEL)
     monkeypatch.setattr(socket.socket, "connect", _no_network)
     monkeypatch.setattr(socket.socket, "connect_ex", _no_network)
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+
+
+# ---------- collection ----------
 
 
 @pytest.hookimpl(trylast=True)  # after -m has deselected, so `items` is what will run

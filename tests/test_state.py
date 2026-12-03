@@ -1,11 +1,12 @@
 from datetime import UTC, date, datetime
+from typing import Any
 
 import pytest
+from conftest import COMPLETE_PRIYA, PRIYA
 from pydantic import ValidationError
 
 from underwriting.state import (
     STAGES,
-    Applicant,
     CaseRecord,
     Decision,
     EnrichmentInput,
@@ -14,34 +15,18 @@ from underwriting.state import (
     Escalation,
     Finding,
     IntakeOutput,
-    PolicyRequest,
     RecommendationInput,
     RecommendationOutput,
     RiskFactor,
     RiskOutput,
-    Vehicle,
 )
 
 ESCALATION = Escalation(failed_stage="intake", error="boom", attempts=3)
 
 
-def _intake() -> IntakeOutput:
-    return IntakeOutput(
-        applicant=Applicant(
-            full_name="Test Applicant",
-            date_of_birth=date(1990, 5, 1),
-            licence_years=10,
-            postcode="AB1 2CD",
-        ),
-        vehicle=Vehicle(make="Ford", model="Focus", year=2019, estimated_value=9000.0),
-        policy=PolicyRequest(coverage="comprehensive", annual_mileage=8000),
-        missing_fields=[],
-    )
-
-
-def _without_mileage(missing_fields: list[str]) -> dict[str, object]:
-    policy = {"coverage": "comprehensive", "annual_mileage": None}
-    return _intake().model_dump() | {"policy": policy, "missing_fields": missing_fields}
+def _without_mileage(missing_fields: list[str]) -> dict[str, Any]:
+    # Priya's intake, which has no mileage, listing `missing_fields` as missing.
+    return PRIYA.model_dump() | {"missing_fields": missing_fields}
 
 
 def _record(record_id: str = "claims-001") -> EnrichmentRecord:
@@ -90,7 +75,7 @@ ALL_OK: dict[str, object] = dict.fromkeys(STAGES, "ok")
 COMPLETED: dict[str, object] = {
     "status": "completed",
     "stage_status": ALL_OK,
-    "intake": _intake(),
+    "intake": COMPLETE_PRIYA,
     "enrichment": _enrichment(),
     "risk": _risk(),
     "recommendation": _recommendation(),
@@ -102,7 +87,7 @@ COMPLETED: dict[str, object] = {
 
 
 def test_intake_output_valid_data_round_trips_through_json() -> None:
-    intake = _intake()
+    intake = COMPLETE_PRIYA
 
     assert IntakeOutput.model_validate_json(intake.model_dump_json()) == intake
 
@@ -216,7 +201,7 @@ def test_recommendation_output_empty_reasons_raises() -> None:
 
 def test_enrichment_input_risk_section_raises() -> None:
     with pytest.raises(ValidationError):
-        EnrichmentInput.model_validate({"intake": _intake(), "risk": _risk()})
+        EnrichmentInput.model_validate({"intake": COMPLETE_PRIYA, "risk": _risk()})
 
 
 # ---------- RecommendationInput ----------
@@ -225,7 +210,9 @@ def test_enrichment_input_risk_section_raises() -> None:
 def test_recommendation_input_findings_only_kept() -> None:
     findings = _enrichment().findings
 
-    recommendation_input = RecommendationInput(intake=_intake(), findings=findings, risk=_risk())
+    recommendation_input = RecommendationInput(
+        intake=COMPLETE_PRIYA, findings=findings, risk=_risk()
+    )
 
     assert recommendation_input.findings == findings
 
@@ -233,7 +220,7 @@ def test_recommendation_input_findings_only_kept() -> None:
 def test_recommendation_input_whole_enrichment_section_raises() -> None:
     with pytest.raises(ValidationError):
         RecommendationInput.model_validate(
-            {"intake": _intake(), "enrichment": _enrichment(), "risk": _risk()}
+            {"intake": COMPLETE_PRIYA, "enrichment": _enrichment(), "risk": _risk()}
         )
 
 
@@ -314,7 +301,7 @@ def test_case_record_overridden_approve_with_its_reason_accepted() -> None:
 # ---------- CaseRecord sections ----------
 
 SECTIONS = [
-    ("intake", _intake()),
+    ("intake", COMPLETE_PRIYA),
     ("enrichment", _enrichment()),
     ("risk", _risk()),
     ("recommendation", _recommendation()),

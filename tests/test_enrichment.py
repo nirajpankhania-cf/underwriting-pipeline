@@ -1,6 +1,4 @@
-import json
 from datetime import date
-from typing import Any
 
 import pytest
 from conftest import ENRICHMENT_REPLY, PRIYA, PRIYA_RECORD_IDS, FakeClient, make_trace
@@ -33,10 +31,6 @@ INVALID_REPLY_IDS = ["not-json", "cites-record-not-looked-up"]
 
 def _with_applicant(intake: IntakeOutput, **changes: str | None) -> IntakeOutput:
     return intake.model_copy(update={"applicant": intake.applicant.model_copy(update=changes)})
-
-
-def _sent_message(client: FakeClient) -> dict[str, Any]:
-    return dict(json.loads(client.calls[0]["user"]))
 
 
 NOBODY = _with_applicant(PRIYA, full_name="Nobody Known", postcode="ZZ9 9ZZ")
@@ -81,9 +75,7 @@ def test_lookup_records_omits_providers_with_no_data(
 # ---------- enrichment_agent ----------
 
 
-def test_enrichment_agent_returns_looked_up_records(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_returns_looked_up_records(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
@@ -91,9 +83,7 @@ def test_enrichment_agent_returns_looked_up_records(
     assert {r.source: r.record_id for r in output.records} == PRIYA_RECORD_IDS
 
 
-def test_enrichment_agent_returns_findings_from_reply(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_returns_findings_from_reply(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
@@ -104,9 +94,7 @@ def test_enrichment_agent_returns_findings_from_reply(
     ]
 
 
-def test_enrichment_agent_returns_data_gaps_from_reply(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_returns_data_gaps_from_reply(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
@@ -114,7 +102,7 @@ def test_enrichment_agent_returns_data_gaps_from_reply(
     assert output.data_gaps == ["policy.annual_mileage was not given"]
 
 
-def test_enrichment_agent_makes_one_model_call(fake_model_name: None, trace: StageTrace) -> None:
+def test_enrichment_agent_makes_one_model_call(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
@@ -122,30 +110,26 @@ def test_enrichment_agent_makes_one_model_call(fake_model_name: None, trace: Sta
     assert len(client.calls) == 1
 
 
-def test_enrichment_agent_sends_every_looked_up_record_id(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_sends_every_looked_up_record_id(trace: StageTrace) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
-    sent_ids = {r["record_id"] for r in _sent_message(client)["records"]}
+    sent_ids = {r["record_id"] for r in client.sent()["records"]}
     assert sent_ids == set(PRIYA_RECORD_IDS.values())
 
 
 def test_enrichment_agent_all_providers_found_sends_no_providers_without_data(
-    fake_model_name: None, trace: StageTrace
+    trace: StageTrace,
 ) -> None:
     client = FakeClient(ENRICHMENT_REPLY)
 
     enrichment_agent(EnrichmentInput(intake=PRIYA), client, trace)
 
-    assert _sent_message(client)["providers_without_data"] == []
+    assert client.sent()["providers_without_data"] == []
 
 
-def test_enrichment_agent_unknown_applicant_returns_no_records(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_unknown_applicant_returns_no_records(trace: StageTrace) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
@@ -153,9 +137,7 @@ def test_enrichment_agent_unknown_applicant_returns_no_records(
     assert output.records == []
 
 
-def test_enrichment_agent_unknown_applicant_returns_no_findings(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_unknown_applicant_returns_no_findings(trace: StageTrace) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
 
     output = enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
@@ -163,29 +145,27 @@ def test_enrichment_agent_unknown_applicant_returns_no_findings(
     assert output.findings == []
 
 
-def test_enrichment_agent_unknown_applicant_sends_no_records(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_enrichment_agent_unknown_applicant_sends_no_records(trace: StageTrace) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
 
     enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
 
-    assert _sent_message(client)["records"] == []
+    assert client.sent()["records"] == []
 
 
 def test_enrichment_agent_unknown_applicant_names_every_provider_without_data(
-    fake_model_name: None, trace: StageTrace
+    trace: StageTrace,
 ) -> None:
     client = FakeClient(NO_RECORDS_REPLY)
 
     enrichment_agent(EnrichmentInput(intake=NOBODY), client, trace)
 
-    assert _sent_message(client)["providers_without_data"] == ALL_PROVIDERS
+    assert client.sent()["providers_without_data"] == ALL_PROVIDERS
 
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_REPLY_IDS)
 def test_enrichment_agent_three_invalid_replies_raises_agent_failure(
-    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+    trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
 
@@ -195,7 +175,7 @@ def test_enrichment_agent_three_invalid_replies_raises_agent_failure(
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES, ids=INVALID_REPLY_IDS)
 def test_enrichment_agent_three_invalid_replies_traces_each_as_invalid_output(
-    fake_model_name: None, trace: StageTrace, reply: str, backoff_waits: list[float]
+    trace: StageTrace, reply: str, backoff_waits: list[float]
 ) -> None:
     client = FakeClient(reply, reply, reply)
 

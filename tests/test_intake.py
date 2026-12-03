@@ -29,9 +29,7 @@ def real_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
 # ---------- intake_agent ----------
 
 
-def test_intake_agent_valid_reply_returns_parsed_output(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_intake_agent_valid_reply_returns_parsed_output(trace: StageTrace) -> None:
     client = FakeClient(INTAKE_REPLY)
 
     output = intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
@@ -39,7 +37,7 @@ def test_intake_agent_valid_reply_returns_parsed_output(
     assert output == PRIYA
 
 
-def test_intake_agent_valid_reply_makes_one_call(fake_model_name: None, trace: StageTrace) -> None:
+def test_intake_agent_valid_reply_makes_one_call(trace: StageTrace) -> None:
     client = FakeClient(INTAKE_REPLY)
 
     intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
@@ -47,9 +45,7 @@ def test_intake_agent_valid_reply_makes_one_call(fake_model_name: None, trace: S
     assert len(client.calls) == 1
 
 
-def test_intake_agent_sends_application_as_json_user_message(
-    fake_model_name: None, trace: StageTrace
-) -> None:
+def test_intake_agent_sends_application_as_json_user_message(trace: StageTrace) -> None:
     client = FakeClient(INTAKE_REPLY)
 
     intake_agent(IntakeInput(raw_application=APPLICATION), client, trace)
@@ -59,7 +55,7 @@ def test_intake_agent_sends_application_as_json_user_message(
 
 @pytest.mark.parametrize("reply", INVALID_REPLIES.values(), ids=INVALID_REPLIES.keys())
 def test_intake_agent_three_invalid_replies_raises_agent_failure(
-    fake_model_name: None, trace: StageTrace, backoff_waits: list[float], reply: str
+    trace: StageTrace, backoff_waits: list[float], reply: str
 ) -> None:
     client = FakeClient(reply, reply, reply)
 
