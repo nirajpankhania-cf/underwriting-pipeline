@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from typing import Any, Generic, Protocol, TypeAlias, TypeVar
 
 import structlog
-from anthropic import AnthropicFoundry, APIConnectionError, APITimeoutError
-from anthropic.types import Message, MessageParam
 from pydantic import BaseModel, ValidationError
 
 from underwriting.tracing import Env, StageTrace
@@ -24,28 +22,37 @@ T = TypeVar("T", bound=BaseModel)
 Sleep: TypeAlias = Callable[[float], None]  # waits between attempts; tests pass a fake
 
 
-class _Messages(Protocol):
-    def create(
-        self,
-        *,
-        model: str,
-        max_tokens: int,
-        system: str,
-        messages: list[MessageParam],
-        timeout: float,
-    ) -> Message: ...
+class ModelTimeout(Exception):
+    """The call exceeded its timeout."""
 
 
-class _ClientWithMessages(Protocol):
-    """What call_llm needs from a client: a messages resource. The test fake fits."""
+class ModelUnavailable(Exception):
+    """The connection to the model failed."""
+
+
+@dataclass(frozen=True)
+class Completion:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    model: str
+
+
+class ModelClient(Protocol):
+    """The port every model sits behind. An adapter raises ModelTimeout or ModelUnavailable."""
 
     @property
-    def messages(self) -> _Messages: ...
+    def model(self) -> str: ...  # traced on every attempt, including one that raised
+
+    @property
+    def live(self) -> bool: ...  # True when calls leave the machine
+
+    def complete(
+        self, *, system: str, user: str, max_tokens: int, timeout: float
+    ) -> Completion: ...
 
 
-# AnthropicFoundry fits the protocol too, but its messages is a cached_property, which pyright
-# does not match against a protocol member. So the real client is named here instead.
-LLMClient: TypeAlias = AnthropicFoundry | _ClientWithMessages
+LLMClient: TypeAlias = ModelClient
 
 
 class InvalidOutput(Exception):
@@ -72,7 +79,7 @@ def detect_env(client: LLMClient) -> Env:
     """Which environment a trace entry belongs to, so only real calls count as cost."""
     if os.environ.get("CI"):
         return "ci"
-    if isinstance(client, AnthropicFoundry):
+    if client.live:
         return "local-live"
     return "local-fake"
 
@@ -96,7 +103,7 @@ def call_llm(
     A timeout, a connection error, or a reply that fails validation is a failed attempt.
     When the last attempt fails too, raises AgentFailure.
     """
-    model = os.environ["UNDERWRITING_MODEL"]
+    model = client.model
     attempt = 0
     while True:
         attempt += 1
@@ -115,7 +122,7 @@ def call_llm(
                 context=context,
                 timeout=timeout,
             )
-        except (APIConnectionError, InvalidOutput) as exc:
+        except (ModelTimeout, ModelUnavailable, InvalidOutput) as exc:
             error = f"{type(exc).__name__}: {_first_line(str(exc))}"
             if attempt == MAX_ATTEMPTS:
                 raise AgentFailure(attempt, error) from exc
@@ -148,19 +155,15 @@ def _attempt(
         attempt=attempt,
     ) as span:
         try:
-            response = client.messages.create(
-                model=model,
-                max_tokens=max_tokens,
-                system=system,
-                messages=[{"role": "user", "content": user}],
-                timeout=timeout,
+            reply = client.complete(
+                system=system, user=user, max_tokens=max_tokens, timeout=timeout
             )
-        except APIConnectionError as exc:
-            span.status = "timeout" if isinstance(exc, APITimeoutError) else "error"
+        except (ModelTimeout, ModelUnavailable) as exc:
+            span.status = "timeout" if isinstance(exc, ModelTimeout) else "error"
             raise
-        span.input_tokens = response.usage.input_tokens
-        span.output_tokens = response.usage.output_tokens
-        span.output = "".join(block.text for block in response.content if block.type == "text")
+        span.input_tokens = reply.input_tokens
+        span.output_tokens = reply.output_tokens
+        span.output = reply.text
         try:
             output = output_model.model_validate(json.loads(span.output), context=context)
         except (json.JSONDecodeError, ValidationError) as exc:

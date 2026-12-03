@@ -2,12 +2,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from anthropic import AnthropicFoundry
 from conftest import make_trace
 
 from underwriting.agents.enrichment import lookup_records
 from underwriting.agents.intake import intake_agent
 from underwriting.cases import load_cases
+from underwriting.foundry import FoundryAdapter
 from underwriting.pipeline import run_case
 from underwriting.state import (
     Applicant,
@@ -45,7 +45,7 @@ def _intake_for(case_id: str) -> IntakeOutput:
     )
 
 
-def _run_real(case_id: str, client: AnthropicFoundry, root: Path) -> RealRun:
+def _run_real(case_id: str, client: FoundryAdapter, root: Path) -> RealRun:
     application = load_cases()[case_id].application
     record = run_case(
         case_id, application, client, cases_dir=root / "cases", traces_dir=root / "traces"
@@ -106,14 +106,14 @@ def test_lookup_records_mock_applicant_finds_its_fixture_sources(
 def real_runs(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> dict[str, RealRun]:
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     root = tmp_path_factory.mktemp("runs")
     return {case_id: _run_real(case_id, client, root) for case_id in CASE_IDS}
 
 
 @pytest.fixture(scope="module")
 def real_borderline_intake(tmp_path_factory: pytest.TempPathFactory) -> IntakeOutput:
-    client = AnthropicFoundry(max_retries=0)
+    client = FoundryAdapter()
     trace = make_trace(tmp_path_factory.mktemp("trace") / "x.jsonl")
     application = load_cases()["borderline"].application
     return intake_agent(IntakeInput(raw_application=application), client, trace)

@@ -3,10 +3,10 @@ from datetime import date
 from typing import Any
 
 import pytest
-from anthropic import AnthropicFoundry
 from conftest import RECOMMENDATION_REPLY, FakeClient, make_trace
 
 from underwriting.agents.recommendation import PROMPT_VERSION, recommendation_agent
+from underwriting.foundry import FoundryAdapter
 from underwriting.llm import AgentFailure
 from underwriting.state import (
     Applicant,
@@ -88,8 +88,7 @@ INVALID_IDS = ["not-json", "decision-maybe", "empty-reasons"]
 
 
 def _sent(client: FakeClient) -> dict[str, Any]:
-    (message,) = client.calls[0]["messages"]
-    return json.loads(message["content"])
+    return json.loads(client.calls[0]["user"])
 
 
 # ---------- recommendation_agent ----------
@@ -206,7 +205,7 @@ def test_recommendation_agent_traces_the_prompt_version(
 def real_output(tmp_path_factory: pytest.TempPathFactory) -> RecommendationOutput:
     # One paid call per module; every real test below reads this cached output.
     trace = make_trace(tmp_path_factory.mktemp("trace") / "recommendation.jsonl")
-    return recommendation_agent(INPUT, AnthropicFoundry(max_retries=0), trace)
+    return recommendation_agent(INPUT, FoundryAdapter(), trace)
 
 
 @pytest.mark.slow

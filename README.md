@@ -4,6 +4,8 @@ A four-agent insurance underwriting pipeline for personal auto, built as a cours
 
 Every model call is written to `traces/<case_id>.jsonl` with its tokens, cost and latency. A stage that fails three times is escalated: the case is referred to a human and no risk score is invented.
 
+The agents reach the model through a small port, `ModelClient` in `src/underwriting/llm.py`: one `complete` call that returns the text, the token counts and the model name, or raises `ModelTimeout` or `ModelUnavailable`. `FoundryAdapter` in `src/underwriting/foundry.py` implements it and is the only module that imports the `anthropic` SDK. The tests pass a fake that implements the same port.
+
 The state design is in `docs/DESIGN.md`, the project plan in `docs/PLAN.md`, and the cost analysis of the three sample cases in `docs/COST_ANALYSIS.md`.
 
 ## Install

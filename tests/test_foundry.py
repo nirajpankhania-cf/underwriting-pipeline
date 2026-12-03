@@ -1,0 +1,115 @@
+import ast
+import json
+from collections.abc import Callable
+from pathlib import Path
+
+import httpx2
+import pytest
+from anthropic import AnthropicFoundry
+
+from underwriting.foundry import FoundryAdapter
+from underwriting.llm import Completion, ModelTimeout, ModelUnavailable, detect_env
+
+pytestmark = pytest.mark.usefixtures("fake_model_name")
+
+Handler = Callable[[httpx2.Request], httpx2.Response]
+
+ROOT = Path(__file__).parent.parent
+
+# What Foundry returns for a reply split over two text blocks, 11 tokens in and 5 out.
+REPLY = {
+    "id": "msg_fake",
+    "type": "message",
+    "role": "assistant",
+    "model": "test-model",
+    "content": [{"type": "text", "text": "Under"}, {"type": "text", "text": "writing"}],
+    "stop_reason": "end_turn",
+    "stop_sequence": None,
+    "usage": {"input_tokens": 11, "output_tokens": 5},
+}
+
+
+def _adapter(handler: Handler) -> FoundryAdapter:
+    # A real SDK client whose requests go to `handler` instead of the network.
+    http = httpx2.Client(transport=httpx2.MockTransport(handler))
+    sdk = AnthropicFoundry(
+        api_key="fake", base_url="https://fake.invalid", max_retries=0, http_client=http
+    )
+    return FoundryAdapter(sdk)
+
+
+def _complete(adapter: FoundryAdapter) -> Completion:
+    return adapter.complete(system="sys", user="usr", max_tokens=64, timeout=30.0)
+
+
+def _answer(sent: list[httpx2.Request]) -> Handler:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(200, json=REPLY)
+
+    return handler
+
+
+def _imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text())
+    plain = {alias.name for n in ast.walk(tree) if isinstance(n, ast.Import) for alias in n.names}
+    froms = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    return {name.split(".")[0] for name in plain | froms}
+
+
+def _time_out(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ReadTimeout("timed out", request=request)
+
+
+def _refuse(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("refused", request=request)
+
+
+# ---------- FoundryAdapter.complete ----------
+
+
+def test_foundry_adapter_reply_returns_joined_text_with_tokens_plus_model() -> None:
+    assert _complete(_adapter(_answer([]))) == Completion("Underwriting", 11, 5, "test-model")
+
+
+def test_foundry_adapter_sends_the_request_with_one_user_message() -> None:
+    sent: list[httpx2.Request] = []
+    expected = {
+        "model": "test-model",
+        "max_tokens": 64,
+        "system": "sys",
+        "messages": [{"role": "user", "content": "usr"}],
+    }
+
+    _complete(_adapter(_answer(sent)))
+
+    (request,) = sent
+    assert json.loads(request.content) == expected
+
+
+def test_foundry_adapter_timeout_raises_model_timeout_with_the_sdk_message() -> None:
+    with pytest.raises(ModelTimeout, match="^Request timed out"):
+        _complete(_adapter(_time_out))
+
+
+def test_foundry_adapter_connection_error_raises_model_unavailable() -> None:
+    with pytest.raises(ModelUnavailable, match="^Connection error.$"):
+        _complete(_adapter(_refuse))
+
+
+# ---------- detect_env ----------
+
+
+def test_detect_env_foundry_adapter_outside_ci_is_local_live() -> None:
+    assert detect_env(_adapter(_answer([]))) == "local-live"
+
+
+# ---------- import boundary ----------
+
+
+def test_anthropic_importers_under_src_or_scripts_are_only_foundry_py() -> None:
+    files = sorted(ROOT.glob("src/**/*.py")) + sorted(ROOT.glob("scripts/*.py"))
+
+    importers = [p.relative_to(ROOT) for p in files if "anthropic" in _imported_modules(p)]
+
+    assert importers == [Path("src/underwriting/foundry.py")]

@@ -38,8 +38,8 @@ pytest -m slow              # real Foundry calls; local only, costs tokens
 
 1. **Fixed workflow.** Four plain Python functions called in order by an orchestrator. No agent framework, no dynamic routing.
 2. **State.** One case record per application (Pydantic model, saved to `cases/<case_id>.json` after every stage). Only the orchestrator reads or writes it. Agents receive a typed input holding only the sections they may read and return a typed output. A section is written once.
-3. **One door to the model.** Every model call goes through `call_llm` in `src/underwriting/llm.py`. Agents never import the SDK. The client is passed in as an argument so tests can pass a fake.
-4. **Foundry.** Use `AnthropicFoundry(max_retries=0)` from the `anthropic` package. Model name comes from the `UNDERWRITING_MODEL` environment variable, never hard-coded. Set `max_tokens` and a timeout on every call.
+3. **One door to the model.** Every model call goes through `call_llm` in `src/underwriting/llm.py`, which calls `client.complete` on the `ModelClient` port. Agents never import the SDK. The client is passed in as an argument so tests can pass a fake.
+4. **Foundry.** `FoundryAdapter` in `src/underwriting/foundry.py` wraps `AnthropicFoundry(max_retries=0)` from the `anthropic` package and is the only module in `src/` or `scripts/` that imports it; a test enforces this. Model name comes from the `UNDERWRITING_MODEL` environment variable, never hard-coded. Set `max_tokens` and a timeout on every call.
 5. **Validation gate.** Model output is parsed into a Pydantic model. Invalid output is a failed attempt, the same as a timeout.
 6. **Tracing.** One JSONL entry per model attempt in `traces/<case_id>.jsonl` with: `trace_id, case_id, step, agent, timestamp, duration_ms, input, input_source, output, state_writes, tokens_used, input_tokens, output_tokens, cost_usd, attempt, status, error, model, prompt_version, source_ids, env`.
 7. **Lineage.** Every enrichment item carries `source`, `record_id`, `fixture_version`, `as_of`.
@@ -57,12 +57,12 @@ pytest -m slow              # real Foundry calls; local only, costs tokens
 docs/DESIGN.md              state decision and budget (Milestone 1, written by Niraj)
 docs/COST_ANALYSIS.md       Part 4 analysis from the three sample traces (Milestone 5)
 src/underwriting/
-  state.py  llm.py  tracing.py  logging_setup.py  pipeline.py
+  state.py  llm.py  foundry.py  tracing.py  logging_setup.py  pipeline.py
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
   agents/{intake,enrichment,risk_scoring,recommendation}.py
   fixtures/                 enrichment.json, applications.json (3 mock cases, expected decisions)
 tests/                      conftest.py (shared data, fakes, fixtures), one test file per agent,
-                            test_pipeline.py, test_failure.py
+                            test_pipeline.py, test_failure.py, test_foundry.py
 scripts/                    hello_foundry.py, run_case.py, cost_report.py, check_tests.py
 docs/sample_traces/         the 3 committed traces
 ```
