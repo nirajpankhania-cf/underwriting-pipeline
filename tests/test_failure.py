@@ -3,12 +3,14 @@ from typing import Any
 
 import pytest
 from conftest import (
+    CASE_ID,
     COMPLETE_PRIYA,
     COMPLETE_REPLIES,
     EXPECTED_RISK,
     RECOMMENDATION_REPLY,
     RISK_REPLY,
     FakeClient,
+    connection_error,
     named,
     read_case,
     read_entries,
@@ -17,7 +19,8 @@ from conftest import (
 )
 from structlog.typing import EventDict
 
-from underwriting.state import Escalation, Stage
+from underwriting.llm import Completion
+from underwriting.state import CaseRecord, Escalation, Stage
 
 Replies = tuple[str | Exception, ...]
 
@@ -49,6 +52,21 @@ ESCALATED = [
     pytest.param(RECOMMENDATION_FAILED, id="recommendation"),
 ]
 
+# Every stage failing in every way an attempt can fail: three attempts, then escalation.
+FAILURES = {"timeout": timeout(), "unavailable": connection_error(), "invalid_output": "not json"}
+EVERY_FAILURE = [
+    pytest.param((*COMPLETE_REPLIES[:index], failure, failure, failure), id=f"{stage}-{kind}")
+    for index, stage in enumerate(STAGES)
+    for kind, failure in FAILURES.items()
+]
+
+# Every stage hitting an error nothing retries: a bug, a bad fixture, a full disk.
+CRASH = RuntimeError("LEAKED applicant detail")
+EVERY_CRASH = [
+    pytest.param((*COMPLETE_REPLIES[:index], CRASH), stage, id=stage)
+    for index, stage in enumerate(STAGES)
+]
+
 
 @pytest.fixture(autouse=True)
 def fake_model(fake_model_name: None) -> None:
@@ -57,6 +75,20 @@ def fake_model(fake_model_name: None) -> None:
 
 def _attempts(entries: list[dict[str, Any]]) -> list[tuple[str, int, str]]:
     return [(e["step"], e["attempt"], e["status"]) for e in entries]
+
+
+class SavedSectionsSpy(FakeClient):
+    """Before each reply, notes which sections of the saved case record are already written."""
+
+    def __init__(self, case_file: Path, *replies: str | Exception) -> None:
+        super().__init__(*replies)
+        self.case_file = case_file
+        self.saved: list[list[str]] = []
+
+    def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
+        on_disk = CaseRecord.model_validate_json(self.case_file.read_text())
+        self.saved.append([s for s in SECTIONS if getattr(on_disk, s) is not None])
+        return super().complete(system=system, user=user, max_tokens=max_tokens, timeout=timeout)
 
 
 def _stage_events(events: list[EventDict]) -> list[tuple[str, str]]:
@@ -136,22 +168,22 @@ def test_run_case_risk_scoring_traces_state_writes_only_on_the_ok_attempt(
 # ---------- run_case: a stage fails three times ----------
 
 
-@pytest.mark.parametrize("replies", ESCALATED)
-def test_run_case_stage_failing_three_times_sets_status_escalated(
+@pytest.mark.parametrize("replies", EVERY_FAILURE)
+def test_run_case_any_stage_failing_three_times_escalates_as_refer(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
     record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
 
-    assert record.status == "escalated"
+    assert (record.status, record.decision) == ("escalated", "refer")
 
 
-@pytest.mark.parametrize("replies", ESCALATED)
-def test_run_case_stage_failing_three_times_refers_the_case(
+@pytest.mark.parametrize("replies", EVERY_FAILURE)
+def test_run_case_any_stage_failing_three_times_writes_no_recommendation(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
 
-    assert record.decision == "refer"
+    assert read_case(tmp_path).recommendation is None
 
 
 @pytest.mark.parametrize(
@@ -235,6 +267,89 @@ def test_run_case_risk_scoring_failing_three_times_never_calls_the_recommendatio
     run_pipeline(tmp_path, client, backoff_waits.append)
 
     assert len(client.calls) == 5  # intake, enrichment, three risk scoring attempts
+
+
+# ---------- run_case: an error nothing retries ----------
+
+
+@pytest.mark.parametrize(("replies", "stage"), EVERY_CRASH)
+def test_run_case_unexpected_error_in_any_stage_escalates_as_refer(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage
+) -> None:
+    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    assert (record.status, record.decision) == ("escalated", "refer")
+
+
+@pytest.mark.parametrize(("replies", "stage"), EVERY_CRASH)
+def test_run_case_unexpected_error_saves_an_escalation_naming_the_stage(
+    tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage
+) -> None:
+    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+
+    expected = Escalation(failed_stage=stage, error="unexpected RuntimeError", attempts=1)
+    assert read_case(tmp_path).escalation == expected
+
+
+def test_run_case_unexpected_error_is_not_retried(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+
+    assert backoff_waits == []
+
+
+def test_run_case_unexpected_error_logs_stage_crashed_with_the_error_type(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    _, events = run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+
+    (event,) = named(events, "stage_crashed")
+
+    assert (event["log_level"], event["error"]) == ("error", "RuntimeError")
+
+
+def test_run_case_unexpected_error_message_reaches_neither_logs_nor_record(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    # The message of an unexpected error can quote applicant data; CRASH stands in for one.
+    record, events = run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+
+    assert "LEAKED" not in repr(events) + record.model_dump_json()
+
+
+def test_run_case_unwritable_trace_folder_escalates_as_refer(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    (tmp_path / "traces").write_text("a file where the trace folder should be")
+
+    record, _ = run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+
+    assert (record.status, record.decision) == ("escalated", "refer")
+
+
+def test_run_case_model_name_missing_escalates_before_any_attempt(
+    tmp_path: Path, backoff_waits: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("UNDERWRITING_MODEL")
+
+    record, _ = run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+
+    expected = Escalation(failed_stage="intake", error="unexpected KeyError", attempts=0)
+    assert record.escalation == expected
+
+
+# ---------- run_case: the record is saved after every stage ----------
+
+
+def test_run_case_saves_each_section_before_the_next_stage_starts(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    spy = SavedSectionsSpy(tmp_path / "cases" / f"{CASE_ID}.json", *COMPLETE_REPLIES)
+
+    run_pipeline(tmp_path, spy, backoff_waits.append)
+
+    assert spy.saved == [list(SECTIONS[:stage]) for stage in range(4)]
 
 
 # ---------- run_case: the saved record and the trace ----------

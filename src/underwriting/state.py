@@ -144,7 +144,7 @@ class RecommendationInput(AgentInput):
 class Escalation(Section):
     failed_stage: Stage
     error: str
-    attempts: int = Field(ge=1)
+    attempts: int = Field(ge=0)  # 0 when the stage broke before its first model call
 
 
 def _all_pending() -> dict[Stage, StageStatus]:

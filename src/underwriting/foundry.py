@@ -13,10 +13,8 @@ class FoundryAdapter:
     def __init__(self, sdk: AnthropicFoundry | None = None) -> None:
         # The SDK never retries; call_llm owns retries and backoff.
         self.sdk = sdk or AnthropicFoundry(max_retries=0)
-
-    @property
-    def model(self) -> str:
-        return os.environ["UNDERWRITING_MODEL"]
+        # Read once, here, so a missing name stops the run before any case is started.
+        self.model = os.environ["UNDERWRITING_MODEL"]
 
     def complete(self, *, system: str, user: str, max_tokens: int, timeout: float) -> Completion:
         try:
