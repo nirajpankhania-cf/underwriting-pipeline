@@ -26,13 +26,15 @@ A queue, an event log, a blackboard, and passing outputs as files by reference e
 | enrichment | `intake` | `enrichment`: looked-up data, relevant findings, data gaps |
 | risk scoring | `intake`, `enrichment` | `risk`: factor scores, overall score 0 to 100, rationale |
 | recommendation | `intake`, `enrichment.findings`, `risk` | `recommendation`: decision, reasons, conditions |
-| orchestrator | all | `status`, `stage_status`, `decision`, `escalation` |
+| orchestrator | all | `status`, `stage_status`, `decision`, `escalation`, `fallback_stages` |
 
 ## What happens to the record on failure
 
 A timeout, a connection error, or output that fails validation (including a risk score outside 0 to 100) is a failed attempt, retried up to three attempts with backoff. If the third attempt fails, the orchestrator marks that stage failed, marks every later stage skipped, sets `status` to escalated, fills `escalation` with the failed stage, the error, and the attempt count, sets `decision` to refer, and saves. Every section completed before the failure stays on the record. No risk score is written and the recommendation agent is not called.
 
 The final `decision` belongs to the orchestrator. On success it copies the recommendation agent's decision. On escalation it writes refer. The recommendation section stays single-author, and a reader has one field to check. The rule that an upstream failure can never produce approve or deny lives in code, not in a prompt.
+
+**Revision, 3 December 2026 (fallback model).** A failed stage can now get a second model before it escalates. The fallback sits between retry and escalate. With `UNDERWRITING_FALLBACK=1`, when the primary's third attempt fails, `call_llm` logs `llm_fallback` and gives the fallback model three attempts of its own, numbered 4 to 6 in the trace, with the same 1 s and 2 s backoff and no wait before attempt 4, since the fallback is a different host. Only when all six fail does the orchestrator escalate, and the escalation then records 6 attempts and the fallback's last error. Every trace entry names the model that made that attempt. When the fallback answers, the orchestrator adds the stage to `fallback_stages` on the record, so a reviewer sees which sections came from the second model without opening the trace; the next stage starts on the primary again. The fallback is Qwen (`qwen3-coder:latest`) under a local Ollama, reached through `QwenAdapter` in `src/underwriting/qwen.py` and priced at $0; any OpenAI-compatible host works by changing `QWEN_BASE_URL`, `QWEN_API_KEY` and `QWEN_MODEL`. With the flag unset nothing changes: the Qwen client is never built, traces are as before, and `fallback_stages` stays empty, so `schema_version` stays 1.
 
 Missing required fields are not a failure. Intake records them in `missing_fields` and the chain continues, so the incomplete mock case exercises every agent. A code-level rule in the recommendation stage refers the case when required fields are missing.
 
