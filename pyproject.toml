@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "pytest-cov",
     "httpx2>=2.17,<3",  # the tests build SDK clients over httpx2.MockTransport
     "ruff",
     "mypy",
@@ -36,12 +37,25 @@ underwriting = ["fixtures/*.json"]
 testpaths = ["tests"]
 # Slow tests call the real model through Foundry. Plain `pytest` deselects them so nothing
 # costs tokens by accident; `pytest -m slow` opts in, and conftest skips them without a key.
-addopts = "--strict-markers -m 'not slow'"
+addopts = "--strict-markers --strict-config -m 'not slow'"
+xfail_strict = true
+# A warning is a failure, so a deprecation surfaces in the test run, not after an upgrade.
+filterwarnings = ["error"]
 markers = [
     "slow: calls a real model (deselected by default; run with -m slow)",
     "eval: costs tokens; skipped unless the key, the model name and the resource or base URL are set",
     "fallback: calls the fallback model instead; skipped unless its key, base URL and model are set",
 ]
+
+# CI measures branch coverage with `pytest --cov`; plain `pytest` stays fast and skips it.
+[tool.coverage.run]
+source = ["underwriting"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 99  # measured 99.49% on 2026-12-03 (two unreachable lines)
 
 [tool.ruff]
 line-length = 100

@@ -15,3 +15,9 @@ logs/
 
 # OS / editor
 .DS_Store
+
+# Coverage output
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
