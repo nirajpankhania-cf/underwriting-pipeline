@@ -100,7 +100,6 @@ def test_foundry_adapter_default_sdk_never_retries(monkeypatch: pytest.MonkeyPat
     # Fake credentials: building the client makes no request.
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_API_KEY", "fake")
     monkeypatch.setenv("ANTHROPIC_FOUNDRY_BASE_URL", "https://fake.invalid")
-    monkeypatch.delenv("ANTHROPIC_FOUNDRY_RESOURCE", raising=False)
 
     assert FoundryAdapter().sdk.max_retries == 0
 

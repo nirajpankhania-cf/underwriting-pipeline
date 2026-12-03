@@ -23,17 +23,22 @@ Fixtures. `trace` writes to a throwaway file. `backoff_waits` collects the waits
 as `sleep=backoff_waits.append`, so nothing sleeps. `fake_model_name` names the model and
 clears CI for tests that use a fake client; real-model tests must not request it.
 
-Real-model tests. load_dotenv runs here so the eval skip rule can see the key in .env. Plain
-`pytest` deselects slow tests (pyproject addopts); `pytest -m slow` runs them. An eval test
+Isolation. Every fast test runs with no network and none of the real keys: an autouse fixture
+removes the model, fallback and CI variables from the environment and makes any socket
+connection or name lookup raise NetworkBlocked. Slow tests are left alone.
+
+Real-model tests. Plain `pytest` deselects slow tests (pyproject addopts); `pytest -m slow`
+runs them, and only then is .env loaded, so the eval skip rule can see the keys. An eval test
 marked fallback skips when FALLBACK_API_KEY is not set, and every other eval test skips when
 ANTHROPIC_FOUNDRY_API_KEY is not set.
 """
 
 import json
 import os
+import socket
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from dotenv import load_dotenv
@@ -60,8 +65,6 @@ from underwriting.state import (
     Vehicle,
 )
 from underwriting.tracing import StageTrace
-
-load_dotenv()
 
 CASE_ID = "case-001"
 
@@ -279,7 +282,34 @@ def fake_model_name(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CI", raising=False)
 
 
+# Variables a fast test must not see: real keys and endpoints, the model and fallback settings.
+ISOLATED_PREFIXES = ("ANTHROPIC_", "OPENAI_", "FALLBACK_", "UNDERWRITING_")
+
+
+class NetworkBlocked(Exception):
+    """A fast test tried to reach the network."""
+
+
+def _no_network(*args: object, **kwargs: object) -> NoReturn:
+    raise NetworkBlocked("a fast test may not use the network; a real call is a slow test")
+
+
+@pytest.fixture(autouse=True)
+def fast_test_isolation(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.node.get_closest_marker("slow"):
+        return
+    for name in [name for name in os.environ if name.startswith(ISOLATED_PREFIXES)]:
+        monkeypatch.delenv(name)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(socket.socket, "connect", _no_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", _no_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+
+
+@pytest.hookimpl(trylast=True)  # after -m has deselected, so `items` is what will run
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    if any(item.get_closest_marker("slow") for item in items):
+        load_dotenv()
     for item in items:
         key = "FALLBACK_API_KEY" if "fallback" in item.keywords else "ANTHROPIC_FOUNDRY_API_KEY"
         if "eval" in item.keywords and not os.environ.get(key):
