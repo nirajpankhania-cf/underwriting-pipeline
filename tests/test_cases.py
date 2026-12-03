@@ -10,6 +10,7 @@ from underwriting.cases import load_cases
 from underwriting.foundry import FoundryAdapter
 from underwriting.pipeline import run_case
 from underwriting.state import (
+    INTAKE_FIELDS,
     Applicant,
     CaseRecord,
     IntakeInput,
@@ -26,6 +27,8 @@ COMPLETE = ["low-risk", "high-risk"]
 OPTIONAL = {"applicant.years_licensed", "annual_mileage"}
 ALL_SOURCES = {"claims_history", "credit_band", "location_hazard"}
 GAPS = ["applicant.licence_years", "policy.annual_mileage"]
+# The only fields _intake_for fills: the enrichment lookup reads nothing else.
+GIVEN = ("applicant.full_name", "applicant.postcode")
 RealRun = tuple[CaseRecord, list[TraceEntry]]
 
 
@@ -41,7 +44,7 @@ def _intake_for(case_id: str) -> IntakeOutput:
         applicant=Applicant(full_name=applicant["name"], postcode=applicant["postcode"]),
         vehicle=Vehicle(),
         policy=PolicyRequest(),
-        missing_fields=[],
+        missing_fields=[name for name in INTAKE_FIELDS if name not in GIVEN],
     )
 
 

@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Decision = Literal["approve", "deny", "refer"]
 Stage = Literal["intake", "enrichment", "risk_scoring", "recommendation"]
@@ -61,15 +61,17 @@ class IntakeOutput(Section):
     policy: PolicyRequest
     missing_fields: list[str]
 
-    @field_validator("missing_fields")
-    @classmethod
-    def known_and_unique(cls, names: list[str]) -> list[str]:
-        unknown = sorted(set(names) - set(INTAKE_FIELDS))
-        if unknown:
-            raise ValueError(f"unknown field names in missing_fields: {unknown}")
-        if len(set(names)) != len(names):
-            raise ValueError("missing_fields contains duplicates")
-        return names
+    @model_validator(mode="after")
+    def missing_fields_are_the_null_fields(self) -> "IntakeOutput":
+        """The decision rule reads missing_fields, so the model's list is checked, not trusted."""
+        null = sorted(name for name in INTAKE_FIELDS if self._value(name) is None)
+        if sorted(self.missing_fields) != null:
+            raise ValueError(f"missing_fields must list exactly the null fields: {null}")
+        return self
+
+    def _value(self, field: str) -> object:
+        section, _, name = field.partition(".")
+        return getattr(getattr(self, section), name)
 
 
 class EnrichmentRecord(Section):
@@ -166,6 +168,7 @@ class CaseRecord(BaseModel):
     risk: RiskOutput | None = None
     recommendation: RecommendationOutput | None = None
     decision: Decision | None = None
+    decision_overrides: list[str] = []  # why decision is refer when the recommendation is not
     escalation: Escalation | None = None
     fallback_stages: list[Stage] = []  # stages the fallback model answered
 
@@ -177,10 +180,24 @@ class CaseRecord(BaseModel):
             raise ValueError("an escalated case needs an escalation block and decision refer")
         if self.escalation is not None and self.status != "escalated":
             raise ValueError("an escalation block requires status escalated")
+        recommended = self.recommendation.decision if self.recommendation else None
         if self.decision in ("approve", "deny") and (
-            self.recommendation is None or self.recommendation.decision != self.decision
+            self.status != "completed" or recommended != self.decision
         ):
-            raise ValueError("approve or deny must match a recommendation section")
-        if self.status == "completed" and (self.recommendation is None or self.decision is None):
-            raise ValueError("a completed case needs a recommendation section and a decision")
+            raise ValueError("approve or deny needs a completed case that recommends the same")
+        if self.status == "completed" and not self._ran_every_stage():
+            raise ValueError("a completed case needs all four sections, every stage ok, a decision")
+        if self.status == "in_progress" and self.decision is not None:
+            raise ValueError("a case in progress has no decision")
+        overridden = self.status == "completed" and recommended != self.decision
+        if overridden != bool(self.decision_overrides):
+            raise ValueError("decision_overrides must explain a refer the model did not recommend")
         return self
+
+    def _ran_every_stage(self) -> bool:
+        sections = (self.intake, self.enrichment, self.risk, self.recommendation, self.decision)
+        return None not in sections and set(self.stage_status.values()) == {"ok"}
+
+    def checked_json(self) -> str:
+        """The record as JSON with the guardrails re-run: assignment alone does not run them."""
+        return CaseRecord.model_validate(self.model_dump()).model_dump_json(indent=2)

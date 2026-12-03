@@ -58,6 +58,7 @@ docs/DESIGN.md              state decision and budget (Milestone 1, written by N
 docs/COST_ANALYSIS.md       Part 4 analysis from the three sample traces (Milestone 5)
 src/underwriting/
   state.py  llm.py  foundry.py  openai_compat.py  tracing.py  logging_setup.py  pipeline.py
+  decision.py                              code rules that can move a recommendation to refer
   cases.py  costs.py  cost_report.py   mock cases, prices and budget, report
   agents/{intake,enrichment,risk_scoring,recommendation}.py
   fixtures/                 enrichment.json, applications.json (3 mock cases, expected decisions)

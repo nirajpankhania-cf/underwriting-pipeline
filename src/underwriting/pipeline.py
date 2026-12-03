@@ -1,7 +1,8 @@
 """Orchestrator: runs the agents in a fixed order through the case record.
 
 The order is intake, enrichment, risk scoring, then recommendation. After the last stage the
-orchestrator alone copies the recommendation's decision onto the record and completes the case.
+orchestrator alone writes the decision: the recommendation, unless a code rule in decision.py
+moves it to refer. It then completes the case.
 If a stage fails after its retries, the orchestrator refers the case to a human and runs nothing
 further: no score is invented and the recommendation agent is never called.
 
@@ -26,6 +27,7 @@ from underwriting.agents.enrichment import enrichment_agent
 from underwriting.agents.intake import intake_agent
 from underwriting.agents.recommendation import recommendation_agent
 from underwriting.agents.risk_scoring import risk_scoring_agent
+from underwriting.decision import final_decision
 from underwriting.llm import MAX_ATTEMPTS, AgentFailure, LLMClient, Sleep, detect_env
 from underwriting.state import (
     STAGES,
@@ -34,7 +36,6 @@ from underwriting.state import (
     Escalation,
     IntakeInput,
     RecommendationInput,
-    RiskOutput,
     RiskScoringInput,
     Stage,
 )
@@ -82,12 +83,13 @@ def run_case(
         # logged it, and the stages after the failed one never ran.
         with suppress(AgentFailure):
             _run_stages(run, record)
-            record.decision = _written(record.recommendation).decision
+            _decide(record)
             record.status = "completed"
             _save(record, run.cases_dir)
             log.info(
                 "case_completed",
                 decision=record.decision,
+                overrides=len(record.decision_overrides),
                 total_duration_ms=_elapsed_ms(started),
                 total_tokens=sum(trace.tokens_used() for trace in run.traces),
                 total_cost_usd=_total_cost(run.traces),
@@ -116,11 +118,22 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
         recommendation_data = RecommendationInput(
             intake=_written(record.intake),
             findings=_written(record.enrichment).findings,
-            risk=_checked(_written(record.risk)),
+            risk=_written(record.risk),
         )
         record.recommendation = recommendation_agent(
             recommendation_data, run.client, trace, sleep=run.sleep
         )
+
+
+def _decide(record: CaseRecord) -> None:
+    """Write the final decision. This guardrail is code, not a prompt (docs/DESIGN.md)."""
+    record.decision, record.decision_overrides = final_decision(
+        _written(record.recommendation).decision,
+        score=_written(record.risk).overall_score,
+        missing_fields=_written(record.intake).missing_fields,
+        data_gaps=_written(record.enrichment).data_gaps,
+        fallback_stages=record.fallback_stages,
+    )
 
 
 @contextmanager
@@ -161,7 +174,7 @@ def _escalate(record: CaseRecord, stage: Stage, failure: AgentFailure, cases_dir
     """Refer the case to a human (CLAUDE.md rule 9). This guardrail is code, not a prompt.
 
     The failed stage's section stays empty, every later stage is skipped, and the decision
-    is refer. An escalated record cannot carry approve or deny: CaseRecord rejects it.
+    is refer. An escalated record cannot carry approve or deny: the save rejects it.
     """
     record.stage_status[stage] = "failed"
     for later in STAGES[STAGES.index(stage) + 1 :]:
@@ -182,17 +195,6 @@ def _written(section: T | None) -> T:
     return section
 
 
-def _checked(risk: RiskOutput) -> RiskOutput:
-    """Second lock on the risk score (docs/PLAN.md section 2).
-
-    Pydantic already rejects an out-of-range score at the gate, so this looks redundant.
-    It stays: the guardrail is code in the orchestrator, not a prompt.
-    """
-    if not 0 <= risk.overall_score <= 100:
-        raise ValueError(f"risk overall_score {risk.overall_score} is outside 0 to 100")
-    return risk
-
-
 def _total_cost(traces: list[StageTrace]) -> float | None:
     priced = [cost for trace in traces if (cost := trace.cost_usd()) is not None]
     return sum(priced) if priced else None
@@ -200,7 +202,7 @@ def _total_cost(traces: list[StageTrace]) -> float | None:
 
 def _save(record: CaseRecord, cases_dir: Path) -> None:
     cases_dir.mkdir(parents=True, exist_ok=True)
-    (cases_dir / f"{record.case_id}.json").write_text(record.model_dump_json(indent=2))
+    (cases_dir / f"{record.case_id}.json").write_text(record.checked_json())
 
 
 def _elapsed_ms(since: float) -> int:

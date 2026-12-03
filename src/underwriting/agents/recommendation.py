@@ -1,4 +1,7 @@
-"""Recommendation agent: one model call that turns intake, findings and risk into a decision."""
+"""Recommendation agent: one model call that turns intake, findings and risk into a decision.
+
+The decision is a recommendation: the orchestrator applies the code rules in decision.py to it.
+"""
 
 import json
 import time
@@ -52,19 +55,9 @@ def recommendation_agent(
         sleep=sleep,
         source_ids=_cited_record_ids(data.findings),
     )
-    return _refer_if_incomplete(result.output, data.intake.missing_fields)
+    return result.output
 
 
 def _cited_record_ids(findings: list[Finding]) -> list[str]:
     """Unique record ids across the findings, in first-seen order."""
     return list(dict.fromkeys(rid for finding in findings for rid in finding.source_ids))
-
-
-def _refer_if_incomplete(output: RecommendationOutput, missing: list[str]) -> RecommendationOutput:
-    """Code guardrail: an application with missing required fields is always referred."""
-    if not missing:
-        return output
-    reason = f"Referred because required fields are missing: {', '.join(missing)}."
-    return RecommendationOutput(
-        decision="refer", reasons=[*output.reasons, reason], conditions=output.conditions
-    )
