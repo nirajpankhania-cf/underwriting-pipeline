@@ -52,7 +52,7 @@ class _Fixture(BaseModel):
 
 
 _FIXTURE = _Fixture.model_validate_json(
-    (files("underwriting") / "fixtures" / "enrichment.json").read_text()
+    (files("underwriting") / "fixtures" / "enrichment.json").read_text(encoding="utf-8")
 )
 
 

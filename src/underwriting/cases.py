@@ -19,5 +19,5 @@ class MockCase(BaseModel):
 
 def load_cases() -> dict[str, MockCase]:
     """Case id to mock case, from fixtures/applications.json."""
-    text = (files("underwriting") / "fixtures" / "applications.json").read_text()
+    text = (files("underwriting") / "fixtures" / "applications.json").read_text(encoding="utf-8")
     return TypeAdapter(dict[str, MockCase]).validate_json(text)

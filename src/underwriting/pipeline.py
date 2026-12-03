@@ -209,8 +209,15 @@ def _total_cost(traces: list[StageTrace]) -> float | None:
 
 
 def _save(record: CaseRecord, cases_dir: Path) -> None:
+    """Write a temp file, then replace: a kill mid-write cannot leave half a record behind."""
     cases_dir.mkdir(parents=True, exist_ok=True)
-    (cases_dir / f"{record.case_id}.json").write_text(record.checked_json())
+    path = cases_dir / f"{record.case_id}.json"
+    temp = path.with_suffix(".json.tmp")
+    try:
+        temp.write_text(record.checked_json(), encoding="utf-8")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _elapsed_ms(since: float) -> int:

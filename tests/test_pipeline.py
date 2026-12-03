@@ -1,9 +1,11 @@
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import (
+    APPLICATION,
     CASE_ID,
     COMPLETE_REPLIES,
     EXPECTED_RISK,
@@ -85,6 +87,10 @@ DENY = COMPLETE_REPLIES[3].replace('"approve"', '"deny"')
 DENIED_REPLIES = (*COMPLETE_REPLIES[:2], HIGH_SCORE, DENY)
 APPROVE_ON_HIGH_SCORE = (*COMPLETE_REPLIES[:2], HIGH_SCORE, COMPLETE_REPLIES[3])
 DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
+
+# Priya's application under a name outside ASCII, to catch a platform-default encoding.
+ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
+ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
 
 Outcome = tuple[CaseRecord, list[EventDict]]
 
@@ -221,6 +227,37 @@ def test_run_case_all_stages_ok_marks_every_stage_ok(outcome: Outcome, tmp_path:
 
 def test_run_case_all_stages_ok_completes_the_case(outcome: Outcome, tmp_path: Path) -> None:
     assert read_case(tmp_path).status == "completed"
+
+
+# ---------- run_case: case file on disk ----------
+
+
+def test_run_case_non_ascii_name_round_trips_through_the_case_file(
+    tmp_path: Path, client: FakeClient, backoff_waits: list[float]
+) -> None:
+    run_pipeline(tmp_path, client, backoff_waits.append, application=ZOE_APPLICATION)
+
+    assert read_case(tmp_path).raw_application == ZOE_APPLICATION
+
+
+def test_run_case_leaves_only_the_case_file_in_the_cases_folder(
+    outcome: Outcome, tmp_path: Path
+) -> None:
+    assert [path.name for path in (tmp_path / "cases").iterdir()] == [f"{CASE_ID}.json"]
+
+
+def test_run_case_rerun_leaves_the_previous_file_whole_for_a_reader_holding_it(
+    outcome: Outcome, tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    # A hard link keeps the old file alive. Writing in place would change it under the
+    # reader; a replace gives the case path a new file and leaves the old one complete.
+    first, _ = outcome
+    held = tmp_path / "held.json"
+    os.link(tmp_path / "cases" / f"{CASE_ID}.json", held)
+
+    run_pipeline(tmp_path, FakeClient(*REPLIES), backoff_waits.append)
+
+    assert CaseRecord.model_validate_json(held.read_text(encoding="utf-8")) == first
 
 
 # ---------- run_case: the final decision ----------

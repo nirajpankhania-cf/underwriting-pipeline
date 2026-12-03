@@ -113,7 +113,7 @@ class StageTrace:
             )
             self.entries.append(entry)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a") as handle:
+            with self.path.open("a", encoding="utf-8") as handle:
                 handle.write(entry.model_dump_json() + "\n")
 
     def tokens_used(self) -> int:
@@ -126,7 +126,10 @@ class StageTrace:
 
 
 def read_trace(path: Path) -> list[TraceEntry]:
-    return [TraceEntry.model_validate_json(line) for line in path.read_text().splitlines()]
+    return [
+        TraceEntry.model_validate_json(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
 
 
 def print_trace(path: Path) -> None:

@@ -225,13 +225,17 @@ def make_trace(path: Path) -> StageTrace:
 
 
 def run_pipeline(
-    tmp_path: Path, client: LLMClient, sleep: Sleep
+    tmp_path: Path,
+    client: LLMClient,
+    sleep: Sleep,
+    *,
+    application: dict[str, Any] = APPLICATION,
 ) -> tuple[CaseRecord, list[EventDict]]:
-    """Run Priya's application through run_case and return the record and the log events."""
+    """Run an application, Priya's by default, through run_case; return the record and events."""
     with capture_logs(processors=[merge_contextvars]) as events:
         record = run_case(
             CASE_ID,
-            APPLICATION,
+            application,
             client,
             cases_dir=tmp_path / "cases",
             traces_dir=tmp_path / "traces",
@@ -242,14 +246,15 @@ def run_pipeline(
 
 def read_entries(tmp_path: Path, step: str | None = None) -> list[dict[str, Any]]:
     """The trace entries run_pipeline wrote, as raw JSON objects, optionally for one step."""
-    lines = (tmp_path / "traces" / f"{CASE_ID}.jsonl").read_text().splitlines()
+    lines = (tmp_path / "traces" / f"{CASE_ID}.jsonl").read_text(encoding="utf-8").splitlines()
     entries = [json.loads(line) for line in lines]
     return [entry for entry in entries if step is None or entry["step"] == step]
 
 
 def read_case(tmp_path: Path) -> CaseRecord:
     """The saved case record, re-validated, so a saved record that breaks a guardrail fails."""
-    return CaseRecord.model_validate_json((tmp_path / "cases" / f"{CASE_ID}.json").read_text())
+    text = (tmp_path / "cases" / f"{CASE_ID}.json").read_text(encoding="utf-8")
+    return CaseRecord.model_validate_json(text)
 
 
 def named(events: list[EventDict], name: str) -> list[EventDict]:
