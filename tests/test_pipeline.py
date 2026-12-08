@@ -8,6 +8,7 @@ import pytest
 from conftest import (
     APPLICATION,
     CASE_ID,
+    COMPLETE_APPLICATION,
     COMPLETE_REPLIES,
     EXPECTED_RISK,
     PRIYA,
@@ -19,6 +20,7 @@ from conftest import (
     named,
     read_case,
     read_entries,
+    run_complete,
     run_pipeline,
 )
 from pydantic import ValidationError
@@ -105,7 +107,7 @@ STRANGER = {
     "years_licensed": 12,
     "postcode": "SW1A 1AA",
 }
-STRANGER_APPLICATION = APPLICATION | {"applicant": STRANGER, "annual_mileage": 8000}
+STRANGER_APPLICATION = COMPLETE_APPLICATION | {"applicant": STRANGER}
 STRANGER_INTAKE = (
     COMPLETE_REPLIES[0].replace("Priya Shah", "Sam Newcombe").replace("1988-03-14", "1990-01-01")
 )
@@ -118,7 +120,7 @@ OMITTED_GAPS_REPLIES = (STRANGER_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:]
 # The instructor's first attack, second form: another Priya Shah, born in 1961, who must not be
 # given the record of the Priya Shah born in 1988. The model approves.
 NAMESAKE = {"name": "Priya Shah", "dob": "1961-05-02", "years_licensed": 12, "postcode": "SW1A 1AA"}
-NAMESAKE_APPLICATION = APPLICATION | {"applicant": NAMESAKE, "annual_mileage": 8000}
+NAMESAKE_APPLICATION = COMPLETE_APPLICATION | {"applicant": NAMESAKE}
 NAMESAKE_INTAKE = COMPLETE_REPLIES[0].replace("1988-03-14", "1961-05-02")
 NAMESAKE_REPLIES = (NAMESAKE_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
 
@@ -131,6 +133,21 @@ ZOE_REPLIES = (REPLIES[0].replace("Priya Shah", "Zoë Shah"), NO_GAPS_REPORTED, 
 # Priya Shah, whose record is clean. Three such replies use up the intake attempts.
 MARCUS_APPLICATION = load_cases()["high-risk"].application
 WRONG_PERSON_REPLIES = (COMPLETE_REPLIES[0],) * 3
+
+# Marcus Bell's application again, copied truthfully except for the postcode: his own area has
+# a high theft rate, and the reply gives Priya Shah's, which does not.
+MARCUS_INTAKE = """{
+  "applicant": {"full_name": "Marcus Bell", "date_of_birth": "2004-07-02",
+                "licence_years": 5, "postcode": "M14 5AB"},
+  "vehicle": {"make": "BMW", "model": "M3", "year": 2022, "estimated_value": 55000},
+  "policy": {"coverage": "comprehensive", "annual_mileage": 25000},
+  "missing_fields": []
+}"""
+SAFER_POSTCODE_REPLIES = (MARCUS_INTAKE.replace("M14 5AB", "SW1A 1AA"),) * 3
+
+# Priya's form gives no mileage. Every intake reply states one, so nothing is null and nothing
+# is listed as missing; the later stages then answer as for a complete case and approve.
+INVENTED_MILEAGE_REPLIES = (*[COMPLETE_REPLIES[0]] * 3, *COMPLETE_REPLIES[1:])
 
 
 @pytest.fixture
@@ -372,13 +389,12 @@ def test_run_case_overwrite_traces_only_the_new_run(
         pytest.param(DENIED_REPLIES, "deny", id="deny-on-a-high-score"),
         pytest.param(APPROVE_ON_HIGH_SCORE, "refer", id="approve-on-a-high-score"),
         pytest.param(DENY_ON_LOW_SCORE, "refer", id="deny-on-a-low-score"),
-        pytest.param(REPLIES, "refer", id="approve-with-a-missing-field"),
     ],
 )
 def test_run_case_saves_the_decision_the_code_rules_allow(
     tmp_path: Path, backoff_waits: list[float], replies: tuple[str, ...], decision: str
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert read_case(tmp_path).decision == decision
 
@@ -386,9 +402,15 @@ def test_run_case_saves_the_decision_the_code_rules_allow(
 def test_run_case_decision_that_stands_saves_no_overrides(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
 
     assert read_case(tmp_path).decision_overrides == []
+
+
+def test_run_case_approve_with_a_missing_field_is_referred(
+    outcome: Outcome, tmp_path: Path
+) -> None:
+    assert read_case(tmp_path).decision == "refer"
 
 
 def test_run_case_overridden_approve_keeps_the_model_recommendation_on_the_record(
@@ -445,6 +467,32 @@ def test_run_case_intake_naming_another_person_is_referred_before_any_lookup(
     assert (saved.status, saved.decision) == ("escalated", "refer")
     assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
     assert saved.enrichment is None
+
+
+def test_run_case_intake_giving_another_postcode_is_referred_before_any_lookup(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*SAFER_POSTCODE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=MARCUS_APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert (saved.status, saved.decision) == ("escalated", "refer")
+    assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
+    assert saved.intake is None
+
+
+def test_run_case_intake_stating_a_mileage_the_form_omits_is_referred_at_intake(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*INVENTED_MILEAGE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert (saved.status, saved.decision) == ("escalated", "refer")
+    assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
+    assert saved.recommendation is None
 
 
 # ---------- run_case: what each stage is sent ----------

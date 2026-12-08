@@ -134,20 +134,49 @@ These are the values the decision rules read:
 | Value | Written by | How it is checked |
 |---|---|---|
 | recommended decision | recommendation model | one of three values, and every rule bounds it |
-| `missing_fields` | intake model | the gate requires it to equal the fields that are null |
+| `missing_fields` | intake model | the gate requires it to equal the fields that are null, and every other field to hold a value the application gives |
 | `data_gaps` | enrichment model | not checked; it can only move an approve to refer |
-| providers without a record | code, from `enrichment.records` | the lookup keys are checked as above |
+| providers without a record | code, from `enrichment.records` | the lookup keys are the name, date of birth and postcode, and the gate checks all three against the application |
 | `fallback_stages` | orchestrator, from attempt numbers that code assigns | not a model value |
 | risk score | risk scoring model | its range, 0 to 100, and nothing else |
 
-Four limits remain, and none is fixed here:
+Two limits remain. The next revision closed two others, the postcode and the invented value:
 
 - **The risk score is the model's judgment.** No code ties it to the records or to its own factor scores. A wrong low score together with an approve is not caught. Closing this needs score floors computed in code from the records, which is a design change.
-- **Intake can invent a value.** `missing_fields` must match the null fields, but a reply that fills in a licence length or mileage the application does not give has nothing null to list. Only the name and date of birth are tied to the application.
-- **The postcode is the model's copy.** The location hazard lookup is keyed on it and it is not checked against the application.
-- **The gate checks presence, not position.** A name or date counts when it appears anywhere on the application. An application with a non-ISO date of birth, or with the name split over two fields, fails the gate and is referred, which is the safe direction.
+- **The gate checks presence, not position.** A value counts when it appears anywhere on the application. An application with a non-ISO date of birth, or with the name split over two fields, fails the gate and is referred, which is the safe direction.
 
 No prompt changed, so every `prompt_version` stays. The fixture's keys changed and its record ids and data did not, so `fixture_version` stays. The trace format is unchanged.
+
+**Revision, 8 December 2026 (intake values).** Two of the limits above were paths to a wrong approve, and both are now closed at the intake gate.
+
+The postcode keys the location hazard lookup and was the intake model's unchecked copy. A reply that copied Marcus Bell's application truthfully but gave a postcode with a lower theft rate got that area's record.
+
+The second path went round the missing-fields rule. That rule fires on a null field, so a reply that stated a mileage the application omits had nothing null to list. Priya Shah's application without a mileage completed as approve.
+
+The gate now checks every value in an intake reply that is not null. The application is free-form, so the check still walks every value and assumes no field name:
+
+| Intake value | Passes when |
+|---|---|
+| name, postcode, vehicle make and model | some text on the application is the same, whatever its case and spacing |
+| date of birth | some text on the application is that ISO date |
+| licence years, vehicle year, estimated value, annual mileage | some number on the application is equal, so 14500 matches 14500.0 |
+| coverage | some text on the application is a listed wording of that cover |
+
+A value that fails is a failed attempt. Three of them refer the case before any lookup runs. The error names the field and never the value.
+
+Coverage is an enum the model maps from free text, so it cannot be matched letter for letter. `_COVERAGE_WORDINGS` in `intake.py` lists the wordings a form may use for each cover, such as "third party only" and "fully comp". A cover the application does not ask for fails, and so does one swapped for another.
+
+A yes or no on the application is not a number. Python treats true as equal to 1, and a ticked box must not stand in for one licence year.
+
+A model reply can still decide these:
+
+- **Which number goes where.** A number only has to appear somewhere on the application. A reply can copy the vehicle's value into the mileage, and the gate accepts it. Text has the same limit.
+- **Dropping a value.** A reply can leave null a value the application gives. That lists the field as missing, which can only refer the case.
+- **The risk score.** That limit is unchanged.
+
+A value written another way fails the gate and the case is referred, which is the safe direction. Examples are a number written as text, the make and model in one string, a postcode without its space, and a cover wording that is not listed.
+
+No prompt changed, so every `prompt_version` stays. The fixture and the trace format are unchanged. The three sample traces replay through the gate and reach their expected decisions.
 
 ## Budget
 

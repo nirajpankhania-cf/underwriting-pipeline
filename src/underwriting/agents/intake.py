@@ -60,20 +60,44 @@ def _as_date(value: object) -> date | None:
         return None
 
 
+# The wordings a form may use for each cover, folded, with _ and - read as spaces. The model
+# maps free text to the enum, so the gate cannot match coverage letter for letter.
+_COVERAGE_WORDINGS = {
+    "third_party": {"third party", "third party only", "tpo"},
+    "third_party_fire_theft": {"third party fire and theft", "third party fire theft", "tpft"},
+    "comprehensive": {"comprehensive", "fully comprehensive", "fully comp"},
+}
+
+
+def _asks_for(cover: object, form: list[object]) -> bool:
+    """Whether some text on the form is a known wording of this cover."""
+    texts = {_folded(v.replace("_", " ").replace("-", " ")) for v in form if isinstance(v, str)}
+    return bool(texts & _COVERAGE_WORDINGS[str(cover)])
+
+
+def _on_form(value: object, form: list[object]) -> bool:
+    """Whether the form gives this value: text whatever its case and spacing, a date as ISO
+    text, a number as a number."""
+    if isinstance(value, date):
+        return value in {_as_date(v) for v in form}
+    if isinstance(value, str):
+        return _folded(value) in {_folded(v) for v in form if isinstance(v, str)}
+    # True equals 1, so a yes on the form is not a number.
+    return value in [v for v in form if isinstance(v, int | float) and not isinstance(v, bool)]
+
+
 class _IntakeReply(IntakeOutput):
-    """What the model returns. The enrichment lookups are keyed on its name and date of birth."""
+    """What the model returns. Enrichment lookups and the missing-fields rule read its values."""
 
     @model_validator(mode="after")
-    def identity_is_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
-        """Part of the gate: the model copies the name and date of birth, it never supplies them."""
+    def values_are_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
+        """Part of the gate: the model copies each value from the form, it never supplies one."""
         form = list(_leaves(info.context["raw_application"] if info.context else {}))
-        name, born = self.applicant.full_name, self.applicant.date_of_birth
-        if name is not None and _folded(name) not in {
-            _folded(v) for v in form if isinstance(v, str)
-        }:
-            raise ValueError("applicant.full_name is not on the application")
-        if born is not None and born not in {_as_date(v) for v in form}:
-            raise ValueError("applicant.date_of_birth is not on the application")
+        for name in INTAKE_FIELDS:
+            value = self._value(name)
+            check = _asks_for if name == "policy.coverage" else _on_form
+            if value is not None and not check(value, form):
+                raise ValueError(f"{name} is not on the application")
         return self
 
 

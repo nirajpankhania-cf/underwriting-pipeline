@@ -9,7 +9,8 @@ ENRICHMENT_REPLY, RISK_REPLY and RECOMMENDATION_REPLY are the canned answers of 
 agents for her, and EXPECTED_RISK is what RISK_REPLY parses to. The intake reply reports
 policy.annual_mileage as missing, so the decision rule turns the canned "approve" into "refer"
 whenever REPLIES runs through the pipeline. COMPLETE_REPLIES is the same case with the mileage
-given and no data gaps, which the pipeline approves; COMPLETE_PRIYA is its parsed intake.
+given and no data gaps, which the pipeline approves; COMPLETE_APPLICATION is the form that gives
+that mileage, and COMPLETE_PRIYA the parsed intake.
 
 Failures. timeout(), connection_error() and rejected() build the port's three failures.
 RISK_RETRIED and RISK_FAILED script COMPLETE_REPLIES with risk scoring timing out once, or
@@ -32,8 +33,9 @@ Scripts. load_script loads scripts/<name>.py as a module, so a test can call its
 argv, as a user runs it.
 
 The pipeline. run_pipeline runs one case through run_case with a fake client and captures the
-structlog events. read_entries and read_case read back what the run wrote to disk; named
-and event_names filter the captured events, so a test can tolerate events it does not name.
+structlog events; run_complete does so for COMPLETE_APPLICATION. read_entries and read_case
+read back what the run wrote to disk; named and event_names filter the captured events, so a
+test can tolerate events it does not name.
 
 Fixtures. `trace` writes to a throwaway file. `backoff_waits` collects the waits a test passes
 as `sleep=backoff_waits.append`, so nothing sleeps. fast_test_isolation runs for every fast
@@ -173,6 +175,7 @@ RECOMMENDATION_REPLY = """{
 REPLIES = (INTAKE_REPLY, ENRICHMENT_REPLY, RISK_REPLY, RECOMMENDATION_REPLY)
 
 # The same case with nothing missing: the canned approve on a score of 25 stands.
+COMPLETE_APPLICATION = APPLICATION | {"annual_mileage": 8000}
 COMPLETE_INTAKE_REPLY = INTAKE_REPLY.replace('"annual_mileage": null', '"annual_mileage": 8000')
 COMPLETE_INTAKE_REPLY = COMPLETE_INTAKE_REPLY.replace('["policy.annual_mileage"]', "[]")
 GAPLESS_ENRICHMENT_REPLY = ENRICHMENT_REPLY.replace('["policy.annual_mileage was not given"]', "[]")
@@ -413,6 +416,11 @@ def run_pipeline(
             overwrite=overwrite,
         )
     return record, events
+
+
+def run_complete(tmp_path: Path, client: LLMClient, sleep: Sleep) -> Outcome:
+    """Run COMPLETE_APPLICATION, the form the COMPLETE_REPLIES answer, through run_case."""
+    return run_pipeline(tmp_path, client, sleep, application=COMPLETE_APPLICATION)
 
 
 def read_entries(tmp_path: Path, step: str | None = None) -> list[dict[str, Any]]:

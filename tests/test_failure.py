@@ -19,7 +19,7 @@ from conftest import (
     read_case,
     read_entries,
     rejected,
-    run_pipeline,
+    run_complete,
     timeout,
 )
 from structlog.typing import EventDict
@@ -132,7 +132,7 @@ def _stage_events(events: list[EventDict]) -> list[tuple[str, str]]:
 def test_run_case_one_timeout_in_risk_scoring_completes_the_case(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     assert (record.status, record.escalation) == ("completed", None)
 
@@ -140,7 +140,7 @@ def test_run_case_one_timeout_in_risk_scoring_completes_the_case(
 def test_run_case_one_timeout_in_risk_scoring_marks_every_stage_ok(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     assert record.stage_status == dict.fromkeys(STAGES, "ok")
 
@@ -148,7 +148,7 @@ def test_run_case_one_timeout_in_risk_scoring_marks_every_stage_ok(
 def test_run_case_one_timeout_in_risk_scoring_keeps_the_retried_score(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     assert record.risk == EXPECTED_RISK
 
@@ -156,7 +156,7 @@ def test_run_case_one_timeout_in_risk_scoring_keeps_the_retried_score(
 def test_run_case_one_timeout_in_risk_scoring_still_approves_the_case(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     assert record.decision == "approve"
 
@@ -164,7 +164,7 @@ def test_run_case_one_timeout_in_risk_scoring_still_approves_the_case(
 def test_run_case_one_timeout_in_risk_scoring_waits_once_before_the_retry(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     assert backoff_waits == [1.0]
 
@@ -172,7 +172,7 @@ def test_run_case_one_timeout_in_risk_scoring_waits_once_before_the_retry(
 def test_run_case_one_timeout_in_risk_scoring_traces_the_failed_attempt_without_output(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     first, _ = read_entries(tmp_path, "risk_scoring")
 
@@ -191,7 +191,7 @@ def test_run_case_one_timeout_in_risk_scoring_traces_the_failed_attempt_without_
 def test_run_case_risk_scoring_traces_state_writes_only_on_the_ok_attempt(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, state_writes: list[Any]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     entries = read_entries(tmp_path, "risk_scoring")
 
@@ -205,7 +205,7 @@ def test_run_case_risk_scoring_traces_state_writes_only_on_the_ok_attempt(
 def test_run_case_any_stage_failing_three_times_escalates_as_refer(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert (record.status, record.decision) == ("escalated", "refer")
 
@@ -214,7 +214,7 @@ def test_run_case_any_stage_failing_three_times_escalates_as_refer(
 def test_run_case_any_stage_failing_three_times_writes_no_recommendation(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert read_case(tmp_path).recommendation is None
 
@@ -230,7 +230,7 @@ def test_run_case_any_stage_failing_three_times_writes_no_recommendation(
 def test_run_case_stage_failing_three_times_records_the_escalation(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage, error_type: str
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     expected = Escalation(failed_stage=stage, error=error_type, attempts=3)
     assert _with_error_type_only(record.escalation) == expected
@@ -247,7 +247,7 @@ def test_run_case_stage_failing_three_times_records_the_escalation(
 def test_run_case_stage_failing_three_times_fails_it_then_skips_the_rest(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, stage_status: tuple[str, ...]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert record.stage_status == dict(zip(STAGES, stage_status, strict=True))
 
@@ -263,7 +263,7 @@ def test_run_case_stage_failing_three_times_fails_it_then_skips_the_rest(
 def test_run_case_stage_failing_three_times_leaves_its_section_onward_empty(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, empty: list[str]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert [s for s in SECTIONS if getattr(record, s) is None] == empty
 
@@ -278,7 +278,7 @@ def test_run_case_stage_failing_three_times_leaves_its_section_onward_empty(
 def test_run_case_stage_failing_three_times_keeps_sections_written_before_it(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, section: str, kept: object
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert getattr(record, section) == kept
 
@@ -286,7 +286,7 @@ def test_run_case_stage_failing_three_times_keeps_sections_written_before_it(
 def test_run_case_risk_scoring_failing_three_times_waits_with_backoff(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
     assert backoff_waits == [1.0, 2.0]
 
@@ -296,7 +296,7 @@ def test_run_case_upstream_stage_failing_three_times_never_calls_the_recommendat
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
     # allow: no assert; RecommendationForbidden fails the test if the agent is called
-    run_pipeline(tmp_path, RecommendationForbidden(*replies), backoff_waits.append)
+    run_complete(tmp_path, RecommendationForbidden(*replies), backoff_waits.append)
 
 
 # ---------- run_case: a request the host rejects ----------
@@ -308,7 +308,7 @@ def test_run_case_rejected_request_escalates_after_one_attempt(
     # The second reply would answer intake if the rejection were retried.
     client = FakeClient(rejected(), *COMPLETE_REPLIES)
 
-    record, _ = run_pipeline(tmp_path, client, backoff_waits.append)
+    record, _ = run_complete(tmp_path, client, backoff_waits.append)
 
     assert record.escalation == Escalation(failed_stage="intake", error=REJECTED_ERROR, attempts=1)
 
@@ -320,7 +320,7 @@ def test_run_case_rejected_request_escalates_after_one_attempt(
 def test_run_case_unexpected_error_in_any_stage_escalates_as_refer(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert (record.status, record.decision) == ("escalated", "refer")
 
@@ -329,7 +329,7 @@ def test_run_case_unexpected_error_in_any_stage_escalates_as_refer(
 def test_run_case_unexpected_error_saves_an_escalation_naming_the_stage(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, stage: Stage
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     expected = Escalation(failed_stage=stage, error="unexpected RuntimeError", attempts=1)
     assert read_case(tmp_path).escalation == expected
@@ -338,7 +338,7 @@ def test_run_case_unexpected_error_saves_an_escalation_naming_the_stage(
 def test_run_case_unexpected_error_is_not_retried(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(CRASH), backoff_waits.append)
 
     assert backoff_waits == []
 
@@ -346,7 +346,7 @@ def test_run_case_unexpected_error_is_not_retried(
 def test_run_case_unexpected_error_logs_stage_crashed_with_the_error_type(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(CRASH), backoff_waits.append)
 
     (event,) = named(events, "stage_crashed")
 
@@ -357,7 +357,7 @@ def test_run_case_unexpected_error_message_reaches_neither_logs_nor_record(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
     # The message of an unexpected error can quote applicant data; CRASH stands in for one.
-    record, events = run_pipeline(tmp_path, FakeClient(CRASH), backoff_waits.append)
+    record, events = run_complete(tmp_path, FakeClient(CRASH), backoff_waits.append)
 
     assert "LEAKED" not in repr(events) + record.model_dump_json()
 
@@ -367,7 +367,7 @@ def test_run_case_unwritable_trace_folder_escalates_as_refer(
 ) -> None:
     (tmp_path / "traces").write_text("a file where the trace folder should be")
 
-    record, _ = run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
 
     assert (record.status, record.decision) == ("escalated", "refer")
 
@@ -377,7 +377,7 @@ def test_run_case_model_name_missing_escalates_before_any_attempt(
 ) -> None:
     monkeypatch.delenv("UNDERWRITING_MODEL")
 
-    record, _ = run_pipeline(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*COMPLETE_REPLIES), backoff_waits.append)
 
     expected = Escalation(failed_stage="intake", error="unexpected KeyError", attempts=0)
     assert record.escalation == expected
@@ -391,7 +391,7 @@ def test_run_case_saves_each_section_before_the_next_stage_starts(
 ) -> None:
     spy = SavedSectionsSpy(tmp_path / "cases" / f"{CASE_ID}.json", *COMPLETE_REPLIES)
 
-    run_pipeline(tmp_path, spy, backoff_waits.append)
+    run_complete(tmp_path, spy, backoff_waits.append)
 
     assert spy.saved == [list(SECTIONS[:stage]) for stage in range(4)]
 
@@ -411,7 +411,7 @@ def test_run_case_saves_each_section_before_the_next_stage_starts(
 def test_run_case_retried_or_failed_case_saves_the_record_it_returns(
     tmp_path: Path, backoff_waits: list[float], replies: Replies
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert read_case(tmp_path) == record
 
@@ -436,7 +436,7 @@ def test_run_case_retried_or_failed_case_saves_the_record_it_returns(
 def test_run_case_traces_every_attempt_with_its_status(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, attempts: list[Any]
 ) -> None:
-    run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     assert _attempts(read_entries(tmp_path)) == attempts
 
@@ -447,7 +447,7 @@ def test_run_case_traces_every_attempt_with_its_status(
 def test_run_case_one_timeout_in_risk_scoring_logs_one_retry(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*RISK_RETRIED), backoff_waits.append)
 
     (retry,) = named(events, "llm_retry")
 
@@ -458,7 +458,7 @@ def test_run_case_one_timeout_in_risk_scoring_logs_one_retry(
 def test_run_case_risk_scoring_failing_three_times_logs_a_retry_per_wait(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
     retries = named(events, "llm_retry")
 
@@ -478,7 +478,7 @@ def test_run_case_risk_scoring_failing_three_times_logs_a_retry_per_wait(
 def test_run_case_logs_the_case_outcome_after_every_stage_event(
     tmp_path: Path, backoff_waits: list[float], replies: Replies, case_events: list[str]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*replies), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*replies), backoff_waits.append)
 
     names = event_names(events, CASE_AND_STAGE_EVENTS)
 
@@ -489,7 +489,7 @@ def test_run_case_logs_the_case_outcome_after_every_stage_event(
 def test_run_case_risk_scoring_failing_three_times_logs_the_escalation_as_an_error(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
     (escalated,) = named(events, "case_escalated")
 
@@ -505,7 +505,7 @@ def test_run_case_risk_scoring_failing_three_times_logs_the_escalation_as_an_err
 def test_run_case_risk_scoring_failing_three_times_logs_no_stage_after_the_failure(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
     assert _stage_events(events) == [
         ("stage_started", "intake_agent"),
@@ -519,7 +519,7 @@ def test_run_case_risk_scoring_failing_three_times_logs_no_stage_after_the_failu
 def test_run_case_risk_scoring_failing_three_times_logs_no_applicant_data(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*RISK_FAILED), backoff_waits.append)
 
     assert [e for e in events if "Priya" in repr(e) or "Corolla" in repr(e)] == []
 
@@ -527,7 +527,7 @@ def test_run_case_risk_scoring_failing_three_times_logs_no_applicant_data(
 def test_run_case_intake_failing_three_times_logs_a_gate_failure_per_attempt(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
 
     assert [g["agent"] for g in named(events, "gate_failed")] == ["intake_agent"] * 3
 
@@ -535,7 +535,7 @@ def test_run_case_intake_failing_three_times_logs_a_gate_failure_per_attempt(
 def test_run_case_schema_invalid_intake_quotes_the_value_in_no_log_event(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
 
     assert [e for e in events if "Priya" in repr(e)] == []
 
@@ -543,7 +543,7 @@ def test_run_case_schema_invalid_intake_quotes_the_value_in_no_log_event(
 def test_run_case_schema_invalid_intake_quotes_the_value_nowhere_in_the_escalation(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
 
     assert record.escalation is not None
     assert "Priya" not in record.escalation.error
@@ -552,7 +552,7 @@ def test_run_case_schema_invalid_intake_quotes_the_value_nowhere_in_the_escalati
 def test_run_case_schema_invalid_intake_names_the_failed_field_in_the_escalation(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    record, _ = run_pipeline(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
+    record, _ = run_complete(tmp_path, FakeClient(*INTAKE_SCHEMA_INVALID), backoff_waits.append)
 
     assert record.escalation is not None
     assert record.escalation.error.startswith("InvalidOutput: applicant.licence_years: ")
@@ -561,6 +561,6 @@ def test_run_case_schema_invalid_intake_names_the_failed_field_in_the_escalation
 def test_run_case_intake_failing_three_times_logs_no_reply_text(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    _, events = run_pipeline(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
+    _, events = run_complete(tmp_path, FakeClient(*INTAKE_FAILED), backoff_waits.append)
 
     assert [g for g in named(events, "gate_failed") if "not json" in repr(g)] == []
