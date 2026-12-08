@@ -2,7 +2,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import make_trace
+from conftest import ROOT, FakeClient, make_trace
 
 from underwriting.agents.enrichment import lookup_records
 from underwriting.agents.intake import intake_agent
@@ -108,6 +108,24 @@ def test_lookup_records_mock_applicant_finds_its_fixture_sources(
     case_id: str, sources: set[str]
 ) -> None:
     assert {record.source for record in lookup_records(_intake_for(case_id))} == sources
+
+
+# ---------- run_case: the committed sample traces ----------
+
+
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_run_case_sample_trace_replies_reach_the_expected_decision(
+    case_id: str, tmp_path: Path
+) -> None:
+    # The replies the real model gave, replayed: the gate and the code rules must accept them.
+    entries = read_trace(ROOT / "docs" / "sample_traces" / f"{case_id}.jsonl")
+    client = FakeClient(*(entry.output or "" for entry in entries))
+
+    record = run_case(
+        case_id, load_cases()[case_id].application, client, cases_dir=tmp_path, traces_dir=tmp_path
+    )
+
+    assert (record.status, record.decision) == ("completed", EXPECTED[case_id])
 
 
 # ---------- real model (slow) ----------
