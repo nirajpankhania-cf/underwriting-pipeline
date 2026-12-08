@@ -16,7 +16,22 @@ from underwriting.tracing import StageTrace
 INVALID_REPLIES = {
     "not-json": "not json",
     "unknown-missing-field": INTAKE_REPLY.replace("policy.annual_mileage", "policy.mileage"),
+    "name-not-on-the-form": INTAKE_REPLY.replace("Priya Shah", "Marcus Bell"),
+    "date-of-birth-not-on-the-form": INTAKE_REPLY.replace("1988-03-14", "1961-05-02"),
 }
+
+# Priya's details under other field names and nesting: the gate may not assume a form's layout.
+OTHER_LAYOUT = {"people": [{"who": "  priya   SHAH ", "born": "1988-03-14"}], "car": "Corolla"}
+
+# A form that gives no name or date of birth, and the reply that says so.
+ANONYMOUS_APPLICATION = {"vehicle": APPLICATION["vehicle"], "cover": "comprehensive"}
+ANONYMOUS_REPLY = """{
+  "applicant": {"full_name": null, "date_of_birth": null, "licence_years": null, "postcode": null},
+  "vehicle": {"make": "Toyota", "model": "Corolla", "year": 2020, "estimated_value": 14500},
+  "policy": {"coverage": "comprehensive", "annual_mileage": null},
+  "missing_fields": ["applicant.full_name", "applicant.date_of_birth", "applicant.licence_years",
+                     "applicant.postcode", "policy.annual_mileage"]
+}"""
 
 
 @pytest.fixture(scope="module")
@@ -74,6 +89,37 @@ def test_intake_agent_three_invalid_replies_raises_agent_failure(
         intake_agent(
             IntakeInput(raw_application=APPLICATION), client, trace, sleep=backoff_waits.append
         )
+
+
+def test_intake_agent_name_not_on_the_form_fails_without_quoting_the_name(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    reply = INVALID_REPLIES["name-not-on-the-form"]
+    client = FakeClient(reply, reply, reply)
+
+    with pytest.raises(AgentFailure) as failure:
+        intake_agent(
+            IntakeInput(raw_application=APPLICATION), client, trace, sleep=backoff_waits.append
+        )
+
+    assert "applicant.full_name is not on the application" in failure.value.error
+    assert "Marcus" not in failure.value.error
+
+
+def test_intake_agent_form_with_another_layout_passes_the_gate(trace: StageTrace) -> None:
+    client = FakeClient(INTAKE_REPLY)
+
+    output = intake_agent(IntakeInput(raw_application=OTHER_LAYOUT), client, trace)
+
+    assert output == PRIYA
+
+
+def test_intake_agent_reply_with_no_identity_passes_the_gate(trace: StageTrace) -> None:
+    client = FakeClient(ANONYMOUS_REPLY)
+
+    output = intake_agent(IntakeInput(raw_application=ANONYMOUS_APPLICATION), client, trace)
+
+    assert (output.applicant.full_name, output.applicant.date_of_birth) == (None, None)
 
 
 # ---------- real model (slow) ----------
