@@ -131,6 +131,25 @@ MUTATIONS = [
         '    return f"{applicant.full_name}|{applicant.date_of_birth.isoformat()}"',
         "    return applicant.full_name",
     ),
+    Mutation(
+        "intake text not checked against the form",
+        "src/underwriting/agents/intake.py",
+        "        return _folded(value) in {_folded(v) for v in form if isinstance(v, str)}",
+        "        return True",
+    ),
+    Mutation(
+        "intake number not checked against the form",
+        "src/underwriting/agents/intake.py",
+        "    return value in [v for v in form if isinstance(v, int | float)"
+        " and not isinstance(v, bool)]",
+        "    return True",
+    ),
+    Mutation(
+        "intake coverage not checked against the form",
+        "src/underwriting/agents/intake.py",
+        "    return bool(texts & _COVERAGE_WORDINGS[str(cover)])",
+        "    return True",
+    ),
     *map(_prompt_emptied, ["intake", "enrichment", "risk_scoring", "recommendation"]),
 ]
 
