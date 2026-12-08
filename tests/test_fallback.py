@@ -16,7 +16,7 @@ from conftest import (
     read_case,
     read_entries,
     rejected,
-    run_pipeline,
+    run_complete,
     timeout,
 )
 from structlog.testing import capture_logs
@@ -71,7 +71,7 @@ def both_failed(trace: StageTrace, backoff_waits: list[float]) -> AgentFailure:
 def rescued_case(tmp_path: Path, backoff_waits: list[float]) -> Outcome:
     # Risk scoring fails three times on the primary, then the fallback answers it.
     client = FallbackClient(FakeClient(*RISK_RESCUED), FakeClient(RISK_REPLY, model=FALLBACK))
-    return run_pipeline(tmp_path, client, backoff_waits.append)
+    return run_complete(tmp_path, client, backoff_waits.append)
 
 
 @pytest.fixture
@@ -80,7 +80,7 @@ def unrescued_case(tmp_path: Path, backoff_waits: list[float]) -> Outcome:
     client = FallbackClient(
         FakeClient(*RISK_FAILED), FakeClient(*THREE_CONNECTION_ERRORS, model=FALLBACK)
     )
-    return run_pipeline(tmp_path, client, backoff_waits.append)
+    return run_complete(tmp_path, client, backoff_waits.append)
 
 
 # ---------- call_llm with a fallback ----------
@@ -218,7 +218,7 @@ def test_run_case_primary_retried_once_never_uses_the_fallback(
 ) -> None:
     fallback = FakeClient(model=FALLBACK)  # no replies: a call would raise
 
-    record, _ = run_pipeline(
+    record, _ = run_complete(
         tmp_path, FallbackClient(FakeClient(*RISK_RETRIED), fallback), backoff_waits.append
     )
 
@@ -230,7 +230,7 @@ def test_run_case_primary_retried_once_approves_the_case(
 ) -> None:
     fallback = FakeClient(model=FALLBACK)
 
-    record, _ = run_pipeline(
+    record, _ = run_complete(
         tmp_path, FallbackClient(FakeClient(*RISK_RETRIED), fallback), backoff_waits.append
     )
 
@@ -347,7 +347,7 @@ def test_run_case_flag_off_escalates_after_three_attempts_without_calling_the_fa
     fallback = FakeClient(model=FALLBACK)
     client = with_fallback(FakeClient(*RISK_FAILED), lambda: fallback)
 
-    record, _ = run_pipeline(tmp_path, client, backoff_waits.append)
+    record, _ = run_complete(tmp_path, client, backoff_waits.append)
 
     assert record.escalation is not None
     assert (record.escalation.attempts, fallback.calls) == (3, [])
