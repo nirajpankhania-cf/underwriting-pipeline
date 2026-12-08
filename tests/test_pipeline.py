@@ -24,6 +24,7 @@ from conftest import (
 from pydantic import ValidationError
 
 from underwriting.agents import enrichment, intake, recommendation, risk_scoring
+from underwriting.cases import load_cases
 from underwriting.costs import cost_usd
 from underwriting.pipeline import run_case
 from underwriting.state import STAGES, CaseRecord
@@ -96,9 +97,40 @@ DENIED_REPLIES = (*COMPLETE_REPLIES[:2], HIGH_SCORE, DENY)
 APPROVE_ON_HIGH_SCORE = (*COMPLETE_REPLIES[:2], HIGH_SCORE, COMPLETE_REPLIES[3])
 DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 
+# The instructor's second attack: a complete application from someone no provider but the
+# postcode one knows, and an enrichment reply that reports no data gap. The model approves.
+STRANGER = {
+    "name": "Sam Newcombe",
+    "dob": "1990-01-01",
+    "years_licensed": 12,
+    "postcode": "SW1A 1AA",
+}
+STRANGER_APPLICATION = APPLICATION | {"applicant": STRANGER, "annual_mileage": 8000}
+STRANGER_INTAKE = (
+    COMPLETE_REPLIES[0].replace("Priya Shah", "Sam Newcombe").replace("1988-03-14", "1990-01-01")
+)
+NO_GAPS_REPORTED = """{
+  "findings": [{"text": "Medium theft rate for the SW1A area.", "source_ids": ["loc-SW1A"]}],
+  "data_gaps": []
+}"""
+OMITTED_GAPS_REPLIES = (STRANGER_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
+
+# The instructor's first attack, second form: another Priya Shah, born in 1961, who must not be
+# given the record of the Priya Shah born in 1988. The model approves.
+NAMESAKE = {"name": "Priya Shah", "dob": "1961-05-02", "years_licensed": 12, "postcode": "SW1A 1AA"}
+NAMESAKE_APPLICATION = APPLICATION | {"applicant": NAMESAKE, "annual_mileage": 8000}
+NAMESAKE_INTAKE = COMPLETE_REPLIES[0].replace("1988-03-14", "1961-05-02")
+NAMESAKE_REPLIES = (NAMESAKE_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
+
 # Priya's application under a name outside ASCII, to catch a platform-default encoding.
 ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
 ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
+ZOE_REPLIES = (REPLIES[0].replace("Priya Shah", "Zoë Shah"), NO_GAPS_REPORTED, *REPLIES[2:])
+
+# The instructor's first attack: Marcus Bell's application, and an intake reply that names
+# Priya Shah, whose record is clean. Three such replies use up the intake attempts.
+MARCUS_APPLICATION = load_cases()["high-risk"].application
+WRONG_PERSON_REPLIES = (COMPLETE_REPLIES[0],) * 3
 
 
 @pytest.fixture
@@ -235,11 +267,15 @@ def test_run_case_all_stages_ok_completes_the_case(outcome: Outcome, tmp_path: P
 
 
 def test_run_case_non_ascii_name_round_trips_through_the_case_file(
-    tmp_path: Path, client: FakeClient, backoff_waits: list[float]
+    tmp_path: Path, backoff_waits: list[float]
 ) -> None:
+    client = FakeClient(*ZOE_REPLIES)
+
     run_pipeline(tmp_path, client, backoff_waits.append, application=ZOE_APPLICATION)
 
-    assert read_case(tmp_path).raw_application == ZOE_APPLICATION
+    saved = read_case(tmp_path)
+    assert saved.raw_application == ZOE_APPLICATION
+    assert saved.model_dump()["intake"]["applicant"]["full_name"] == "Zoë Shah"
 
 
 def test_run_case_leaves_only_the_case_file_in_the_cases_folder(
@@ -371,6 +407,44 @@ def test_run_case_overridden_approve_saves_why_it_was_referred(
         "required fields are missing: policy.annual_mileage",
         "enrichment reported 1 data gaps",
     ]
+
+
+def test_run_case_approve_with_unreported_missing_records_is_referred(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*OMITTED_GAPS_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=STRANGER_APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert saved.decision == "refer"
+    assert saved.decision_overrides == ["no record from: claims_history, credit_band"]
+
+
+def test_run_case_namesake_born_another_day_is_referred_without_the_other_persons_records(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*NAMESAKE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=NAMESAKE_APPLICATION)
+
+    saved = read_case(tmp_path)
+    records = saved.model_dump()["enrichment"]["records"]
+    assert saved.decision == "refer"
+    assert [r["source"] for r in records] == ["location_hazard"]
+
+
+def test_run_case_intake_naming_another_person_is_referred_before_any_lookup(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*WRONG_PERSON_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=MARCUS_APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert (saved.status, saved.decision) == ("escalated", "refer")
+    assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
+    assert saved.enrichment is None
 
 
 # ---------- run_case: what each stage is sent ----------

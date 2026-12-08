@@ -119,6 +119,18 @@ MUTATIONS = [
         "latency_ms=sum(e.duration_ms for e in entries),",
         "latency_ms=0,",
     ),
+    Mutation(
+        "approve stands with no record from a provider",
+        "src/underwriting/decision.py",
+        "        if providers_without_data:\n",
+        "        if False:\n",
+    ),
+    Mutation(
+        "claims and credit looked up by name alone",
+        "src/underwriting/agents/enrichment.py",
+        '    return f"{applicant.full_name}|{applicant.date_of_birth.isoformat()}"',
+        "    return applicant.full_name",
+    ),
     *map(_prompt_emptied, ["intake", "enrichment", "risk_scoring", "recommendation"]),
 ]
 

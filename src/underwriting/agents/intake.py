@@ -2,6 +2,10 @@
 
 import json
 import time
+from collections.abc import Iterator
+from datetime import date
+
+from pydantic import ValidationInfo, model_validator
 
 from underwriting.llm import LLMClient, Sleep, call_llm
 from underwriting.state import INTAKE_FIELDS, IntakeInput, IntakeOutput
@@ -33,6 +37,46 @@ Rules:
 """
 
 
+def _leaves(value: object) -> Iterator[object]:
+    """Every value in a free-form application, whatever its field names or nesting."""
+    if isinstance(value, dict):
+        for child in value.values():
+            yield from _leaves(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _leaves(child)
+    else:
+        yield value
+
+
+def _folded(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _as_date(value: object) -> date | None:
+    try:
+        return date.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+class _IntakeReply(IntakeOutput):
+    """What the model returns. The enrichment lookups are keyed on its name and date of birth."""
+
+    @model_validator(mode="after")
+    def identity_is_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
+        """Part of the gate: the model copies the name and date of birth, it never supplies them."""
+        form = list(_leaves(info.context["raw_application"] if info.context else {}))
+        name, born = self.applicant.full_name, self.applicant.date_of_birth
+        if name is not None and _folded(name) not in {
+            _folded(v) for v in form if isinstance(v, str)
+        }:
+            raise ValueError("applicant.full_name is not on the application")
+        if born is not None and born not in {_as_date(v) for v in form}:
+            raise ValueError("applicant.date_of_birth is not on the application")
+        return self
+
+
 def intake_agent(
     data: IntakeInput, client: LLMClient, trace: StageTrace, *, sleep: Sleep = time.sleep
 ) -> IntakeOutput:
@@ -41,10 +85,11 @@ def intake_agent(
         client,
         system=SYSTEM_PROMPT,
         user=json.dumps(data.raw_application),
-        output_model=IntakeOutput,
+        output_model=_IntakeReply,
         max_tokens=1024,
         trace=trace,
         prompt_version=PROMPT_VERSION,
         sleep=sleep,
+        context={"raw_application": data.raw_application},
     )
-    return result.output
+    return IntakeOutput.model_validate(result.output.model_dump())

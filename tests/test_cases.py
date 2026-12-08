@@ -1,8 +1,9 @@
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import make_trace
+from conftest import ROOT, FakeClient, make_trace
 
 from underwriting.agents.enrichment import lookup_records
 from underwriting.agents.intake import intake_agent
@@ -30,7 +31,7 @@ OPTIONAL = {"applicant.years_licensed", "annual_mileage"}
 ALL_SOURCES = {"claims_history", "credit_band", "location_hazard"}
 GAPS = ["applicant.licence_years", "policy.annual_mileage"]
 # The only fields _intake_for fills: the enrichment lookup reads nothing else.
-GIVEN = ("applicant.full_name", "applicant.postcode")
+GIVEN = ("applicant.full_name", "applicant.date_of_birth", "applicant.postcode")
 RealRun = tuple[CaseRecord, list[TraceEntry]]
 
 
@@ -43,7 +44,11 @@ def _intake_for(case_id: str) -> IntakeOutput:
     # Built by hand from the raw application: the lookup needs no model call.
     applicant = load_cases()[case_id].application["applicant"]
     return IntakeOutput(
-        applicant=Applicant(full_name=applicant["name"], postcode=applicant["postcode"]),
+        applicant=Applicant(
+            full_name=applicant["name"],
+            date_of_birth=date.fromisoformat(applicant["dob"]),
+            postcode=applicant["postcode"],
+        ),
         vehicle=Vehicle(),
         policy=PolicyRequest(),
         missing_fields=[name for name in INTAKE_FIELDS if name not in GIVEN],
@@ -108,6 +113,24 @@ def test_lookup_records_mock_applicant_finds_its_fixture_sources(
     case_id: str, sources: set[str]
 ) -> None:
     assert {record.source for record in lookup_records(_intake_for(case_id))} == sources
+
+
+# ---------- run_case: the committed sample traces ----------
+
+
+@pytest.mark.parametrize("case_id", CASE_IDS, ids=CASE_IDS)
+def test_run_case_sample_trace_replies_reach_the_expected_decision(
+    case_id: str, tmp_path: Path
+) -> None:
+    # The replies the real model gave, replayed: the gate and the code rules must accept them.
+    entries = read_trace(ROOT / "docs" / "sample_traces" / f"{case_id}.jsonl")
+    client = FakeClient(*(entry.output or "" for entry in entries))
+
+    record = run_case(
+        case_id, load_cases()[case_id].application, client, cases_dir=tmp_path, traces_dir=tmp_path
+    )
+
+    assert (record.status, record.decision) == ("completed", EXPECTED[case_id])
 
 
 # ---------- real model (slow) ----------

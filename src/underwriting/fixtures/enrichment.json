@@ -3,24 +3,24 @@
   "as_of": "2026-11-30",
   "providers": {
     "claims_history": {
-      "Priya Shah": {
+      "Priya Shah|1988-03-14": {
         "record_id": "claims-001",
         "data": {"claims_last_5_years": 0, "at_fault_claims": 0, "last_claim_date": null}
       },
-      "Marcus Bell": {
+      "Marcus Bell|2004-07-02": {
         "record_id": "claims-002",
         "data": {"claims_last_5_years": 3, "at_fault_claims": 2, "last_claim_date": "2026-02-19"}
       },
-      "Tom Okafor": {
+      "Tom Okafor|1979-09-30": {
         "record_id": "claims-003",
         "data": {"claims_last_5_years": 1, "at_fault_claims": 0, "last_claim_date": "2024-08-05"}
       }
     },
     "credit_band": {
-      "Priya Shah": {"record_id": "credit-001", "data": {"band": "B"}},
-      "Marcus Bell": {"record_id": "credit-002", "data": {"band": "E"}},
-      "Elena Kowalski": {"record_id": "credit-003", "data": {"band": "unrated", "note": "thin file"}},
-      "Tom Okafor": {"record_id": "credit-004", "data": {"band": "C"}}
+      "Priya Shah|1988-03-14": {"record_id": "credit-001", "data": {"band": "B"}},
+      "Marcus Bell|2004-07-02": {"record_id": "credit-002", "data": {"band": "E"}},
+      "Elena Kowalski|1995-11-23": {"record_id": "credit-003", "data": {"band": "unrated", "note": "thin file"}},
+      "Tom Okafor|1979-09-30": {"record_id": "credit-004", "data": {"band": "C"}}
     },
     "location_hazard": {
       "SW1A": {"record_id": "loc-SW1A", "data": {"theft_rate": "medium", "flood_risk": "low"}},

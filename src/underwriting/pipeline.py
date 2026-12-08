@@ -26,7 +26,7 @@ from uuid import uuid4
 import structlog
 from structlog.contextvars import bound_contextvars
 
-from underwriting.agents.enrichment import enrichment_agent
+from underwriting.agents.enrichment import enrichment_agent, providers_without_data
 from underwriting.agents.intake import intake_agent
 from underwriting.agents.recommendation import recommendation_agent
 from underwriting.agents.risk_scoring import risk_scoring_agent
@@ -141,11 +141,13 @@ def _run_stages(run: Run, record: CaseRecord) -> None:
 
 def _decide(record: CaseRecord) -> None:
     """Write the final decision. This guardrail is code, not a prompt (docs/DESIGN.md)."""
+    enrichment = _written(record.enrichment)
     record.decision, record.decision_overrides = final_decision(
         _written(record.recommendation).decision,
         score=_written(record.risk).overall_score,
         missing_fields=_written(record.intake).missing_fields,
-        data_gaps=_written(record.enrichment).data_gaps,
+        data_gaps=enrichment.data_gaps,
+        providers_without_data=providers_without_data(enrichment.records),
         fallback_stages=record.fallback_stages,
     )
 

@@ -110,15 +110,44 @@ Missing required fields are not a failure. Intake records them in `missing_field
 
 | Recommended | Stands only when | Otherwise |
 |---|---|---|
-| approve | score under 40, no missing fields, no data gaps, no stage answered by the fallback model | refer |
+| approve | score under 40, no missing fields, no data gaps, a record from every provider, no stage answered by the fallback model | refer |
 | deny | score of at least 60, no missing fields | refer |
 | refer | always | |
 
-The rules can only move a decision to refer. They can never produce approve or deny, so a wrong or steered model answer cannot approve a risky case. The thresholds 40 and 60 are named constants. The three mock cases score 21, 80 and 55 and keep their expected decisions.
+The rules can only move a decision to refer. They can never produce approve or deny, so a wrong or steered recommendation cannot approve a case that a rule refers. A rule is only as sound as the value it reads, and the 8 December revision below lists each value and how it is checked. The thresholds 40 and 60 are named constants. The three mock cases score 21, 80 and 55 and keep their expected decisions.
 
 When a rule fires, the orchestrator writes refer to `decision` and the reasons to `decision_overrides`. The `recommendation` section keeps what the model said, so a reviewer sees both. The intake validation gate now rejects a reply whose `missing_fields` differs from the fields that are null, so the rule reads a checked list.
 
 The record's own guardrails are stricter. Approve or deny needs a completed case with all four sections and every stage ok. The guardrails run on every save, because assigning to a field does not run them. `decision_overrides` defaults to empty, so older case files still load and `schema_version` stays 1.
+
+**Revision, 8 December 2026 (rule inputs).** The review of the submission found two paths where a model reply still decided the outcome, so the sentence "a wrong or steered model answer cannot approve a risky case" was false. I had checked it against the recommendation reply only. Both paths are now closed in code, and the sentence above is reworded.
+
+The first path was the enrichment lookup. Claims history and credit band were keyed on the full name alone, and that name was the intake model's copy. An intake reply naming Priya Shah on Marcus Bell's application gave his case her clean record, and a different Priya Shah born in 1961 got it too. Two changes close it:
+
+- The intake gate receives the raw application and rejects a `full_name` or `date_of_birth` that is not one of its values. That is a failed attempt, so three of them refer the case before any lookup runs. The application is free-form, so the check walks every value and assumes no field name. A name matches whatever its case and spacing. A date must be written as an ISO date.
+- The two per-person providers are keyed on name plus date of birth. An applicant missing either has no key and gets no record.
+
+The second path was the approve rule. It read `data_gaps`, which the enrichment model writes, so a reply with an empty list approved an applicant with no claims or credit record. The orchestrator now works out the providers with no record from `enrichment.records`, which code writes, and an approve does not stand when any is missing. The `data_gaps` rule stays, because it can only add a refer.
+
+These are the values the decision rules read:
+
+| Value | Written by | How it is checked |
+|---|---|---|
+| recommended decision | recommendation model | one of three values, and every rule bounds it |
+| `missing_fields` | intake model | the gate requires it to equal the fields that are null |
+| `data_gaps` | enrichment model | not checked; it can only move an approve to refer |
+| providers without a record | code, from `enrichment.records` | the lookup keys are checked as above |
+| `fallback_stages` | orchestrator, from attempt numbers that code assigns | not a model value |
+| risk score | risk scoring model | its range, 0 to 100, and nothing else |
+
+Four limits remain, and none is fixed here:
+
+- **The risk score is the model's judgment.** No code ties it to the records or to its own factor scores. A wrong low score together with an approve is not caught. Closing this needs score floors computed in code from the records, which is a design change.
+- **Intake can invent a value.** `missing_fields` must match the null fields, but a reply that fills in a licence length or mileage the application does not give has nothing null to list. Only the name and date of birth are tied to the application.
+- **The postcode is the model's copy.** The location hazard lookup is keyed on it and it is not checked against the application.
+- **The gate checks presence, not position.** A name or date counts when it appears anywhere on the application. An application with a non-ISO date of birth, or with the name split over two fields, fails the gate and is referred, which is the safe direction.
+
+No prompt changed, so every `prompt_version` stays. The fixture's keys changed and its record ids and data did not, so `fixture_version` stays. The trace format is unchanged.
 
 ## Budget
 

@@ -61,10 +61,17 @@ def _outward_code(postcode: str | None) -> str | None:
     return parts[0] if parts else None
 
 
+def _person_key(applicant: Applicant) -> str | None:
+    """Name and date of birth together: a name alone can be someone else's."""
+    if applicant.full_name is None or applicant.date_of_birth is None:
+        return None
+    return f"{applicant.full_name}|{applicant.date_of_birth.isoformat()}"
+
+
 # Which intake value keys each mock provider. Hazard data is per postcode area, not per person.
 _PROVIDER_KEYS: dict[str, Callable[[Applicant], str | None]] = {
-    "claims_history": lambda applicant: applicant.full_name,
-    "credit_band": lambda applicant: applicant.full_name,
+    "claims_history": _person_key,
+    "credit_band": _person_key,
     "location_hazard": lambda applicant: _outward_code(applicant.postcode),
 }
 
@@ -86,6 +93,12 @@ def lookup_records(intake: IntakeOutput) -> list[EnrichmentRecord]:
                 )
             )
     return records
+
+
+def providers_without_data(records: list[EnrichmentRecord]) -> list[str]:
+    """The providers with no record here. Code works this out; the model's data_gaps cannot."""
+    found = {record.source for record in records}
+    return [name for name in _PROVIDER_KEYS if name not in found]
 
 
 class _EnrichmentReply(BaseModel):
@@ -111,11 +124,10 @@ def enrichment_agent(
     """Look up records, then one model call for findings and gaps. Raises AgentFailure."""
     records = lookup_records(data.intake)
     record_ids = [record.record_id for record in records]
-    found = {record.source for record in records}
     user = {
         "intake": data.intake.model_dump(mode="json"),
         "records": [record.model_dump(mode="json") for record in records],
-        "providers_without_data": [name for name in _PROVIDER_KEYS if name not in found],
+        "providers_without_data": providers_without_data(records),
     }
     result = call_llm(
         client,

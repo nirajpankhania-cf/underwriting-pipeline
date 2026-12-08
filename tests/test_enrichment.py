@@ -30,14 +30,23 @@ PARTIAL_MATCHES = [
     ({"postcode": "ZZ9 9ZZ"}, {"claims_history", "credit_band"}),
     ({"full_name": None}, {"location_hazard"}),
     ({"postcode": "  "}, {"claims_history", "credit_band"}),
+    ({"date_of_birth": date(1961, 5, 2)}, {"location_hazard"}),
+    ({"date_of_birth": None}, {"location_hazard"}),
 ]
-PARTIAL_MATCH_IDS = ["nobody-known", "moved-away", "no-name", "blank-postcode"]
+PARTIAL_MATCH_IDS = [
+    "nobody-known",
+    "moved-away",
+    "no-name",
+    "blank-postcode",
+    "namesake-born-another-day",
+    "no-date-of-birth",
+]
 
 INVALID_REPLIES = ["not json", ENRICHMENT_REPLY.replace("claims-001", "claims-999")]
 INVALID_REPLY_IDS = ["not-json", "cites-record-not-looked-up"]
 
 
-def _with_applicant(intake: IntakeOutput, **changes: str | None) -> IntakeOutput:
+def _with_applicant(intake: IntakeOutput, **changes: str | date | None) -> IntakeOutput:
     return intake.model_copy(update={"applicant": intake.applicant.model_copy(update=changes)})
 
 
@@ -73,7 +82,7 @@ def test_lookup_records_every_record_has_data() -> None:
 
 @pytest.mark.parametrize(("changes", "expected"), PARTIAL_MATCHES, ids=PARTIAL_MATCH_IDS)
 def test_lookup_records_omits_providers_with_no_data(
-    changes: dict[str, str | None], expected: set[str]
+    changes: dict[str, str | date | None], expected: set[str]
 ) -> None:
     intake = _with_applicant(PRIYA, **changes)
 
