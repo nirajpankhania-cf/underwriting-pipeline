@@ -31,6 +31,9 @@ INVALID_REPLIES = {
         '"licence_years": 12', '"licence_years": 30'
     ),
     "mileage-the-form-omits": COMPLETE_INTAKE_REPLY,
+    "another-cover-than-the-form-asks-for": INTAKE_REPLY.replace(
+        '"comprehensive"', '"third_party"'
+    ),
 }
 
 # Priya's details under other field names and nesting: the gate may not assume a form's layout.
@@ -39,6 +42,16 @@ OTHER_LAYOUT = {
     "car": ["TOYOTA", "corolla", 2020, 14500.0],
     "wants": "Comprehensive",
 }
+
+# A form that asks for no cover at all, and wordings a form may use for each cover.
+NO_COVER_APPLICATION = {"applicant": APPLICATION["applicant"], "vehicle": APPLICATION["vehicle"]}
+COVER_WORDINGS = [
+    ("third party only", "third_party"),
+    ("Third-Party", "third_party"),
+    ("third_party_fire_theft", "third_party_fire_theft"),
+    ("TPFT", "third_party_fire_theft"),
+    ("Fully  Comp", "comprehensive"),
+]
 
 # True equals 1 in Python: a yes on the form must not stand in for a licence held one year.
 YES_NO_APPLICATION = APPLICATION | {"garaged_overnight": True}
@@ -167,6 +180,30 @@ def test_intake_agent_true_on_the_form_does_not_stand_in_for_the_number_one(
         intake_agent(data, client, trace, sleep=backoff_waits.append)
 
     assert "applicant.licence_years is not on the application" in failure.value.error
+
+
+def test_intake_agent_cover_the_form_does_not_ask_for_fails_naming_the_field(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(INTAKE_REPLY, INTAKE_REPLY, INTAKE_REPLY)
+    data = IntakeInput(raw_application=NO_COVER_APPLICATION)
+
+    with pytest.raises(AgentFailure) as failure:
+        intake_agent(data, client, trace, sleep=backoff_waits.append)
+
+    assert "policy.coverage is not on the application" in failure.value.error
+
+
+@pytest.mark.parametrize(("wording", "coverage"), COVER_WORDINGS)
+def test_intake_agent_known_wording_of_a_cover_passes_the_gate(
+    trace: StageTrace, wording: str, coverage: str
+) -> None:
+    client = FakeClient(INTAKE_REPLY.replace('"comprehensive"', f'"{coverage}"'))
+    data = IntakeInput(raw_application=APPLICATION | {"cover": wording})
+
+    output = intake_agent(data, client, trace)
+
+    assert output.policy.coverage == coverage
 
 
 def test_intake_agent_form_with_another_layout_passes_the_gate(trace: StageTrace) -> None:

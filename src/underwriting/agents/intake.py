@@ -60,6 +60,21 @@ def _as_date(value: object) -> date | None:
         return None
 
 
+# The wordings a form may use for each cover, folded, with _ and - read as spaces. The model
+# maps free text to the enum, so the gate cannot match coverage letter for letter.
+_COVERAGE_WORDINGS = {
+    "third_party": {"third party", "third party only", "tpo"},
+    "third_party_fire_theft": {"third party fire and theft", "third party fire theft", "tpft"},
+    "comprehensive": {"comprehensive", "fully comprehensive", "fully comp"},
+}
+
+
+def _asks_for(cover: object, form: list[object]) -> bool:
+    """Whether some text on the form is a known wording of this cover."""
+    texts = {_folded(v.replace("_", " ").replace("-", " ")) for v in form if isinstance(v, str)}
+    return bool(texts & _COVERAGE_WORDINGS[str(cover)])
+
+
 def _on_form(value: object, form: list[object]) -> bool:
     """Whether the form gives this value: text whatever its case and spacing, a date as ISO
     text, a number as a number."""
@@ -80,8 +95,8 @@ class _IntakeReply(IntakeOutput):
         form = list(_leaves(info.context["raw_application"] if info.context else {}))
         for name in INTAKE_FIELDS:
             value = self._value(name)
-            copied = name != "policy.coverage"  # an enum the model maps from free text
-            if value is not None and copied and not _on_form(value, form):
+            check = _asks_for if name == "policy.coverage" else _on_form
+            if value is not None and not check(value, form):
                 raise ValueError(f"{name} is not on the application")
         return self
 
