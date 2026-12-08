@@ -61,17 +61,18 @@ def _as_date(value: object) -> date | None:
 
 
 class _IntakeReply(IntakeOutput):
-    """What the model returns. The enrichment lookups are keyed on its name and date of birth."""
+    """What the model returns. Every enrichment lookup is keyed on a value checked here."""
 
     @model_validator(mode="after")
-    def identity_is_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
-        """Part of the gate: the model copies the name and date of birth, it never supplies them."""
+    def lookup_keys_are_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
+        """Part of the gate: the model copies the name, date of birth and postcode."""
         form = list(_leaves(info.context["raw_application"] if info.context else {}))
-        name, born = self.applicant.full_name, self.applicant.date_of_birth
-        if name is not None and _folded(name) not in {
-            _folded(v) for v in form if isinstance(v, str)
-        }:
-            raise ValueError("applicant.full_name is not on the application")
+        strings = {_folded(v) for v in form if isinstance(v, str)}
+        for field in ("full_name", "postcode"):
+            text = getattr(self.applicant, field)
+            if text is not None and _folded(text) not in strings:
+                raise ValueError(f"applicant.{field} is not on the application")
+        born = self.applicant.date_of_birth
         if born is not None and born not in {_as_date(v) for v in form}:
             raise ValueError("applicant.date_of_birth is not on the application")
         return self

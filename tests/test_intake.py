@@ -18,10 +18,14 @@ INVALID_REPLIES = {
     "unknown-missing-field": INTAKE_REPLY.replace("policy.annual_mileage", "policy.mileage"),
     "name-not-on-the-form": INTAKE_REPLY.replace("Priya Shah", "Marcus Bell"),
     "date-of-birth-not-on-the-form": INTAKE_REPLY.replace("1988-03-14", "1961-05-02"),
+    "postcode-not-on-the-form": INTAKE_REPLY.replace("SW1A 1AA", "EX2 4QL"),
 }
 
 # Priya's details under other field names and nesting: the gate may not assume a form's layout.
-OTHER_LAYOUT = {"people": [{"who": "  priya   SHAH ", "born": "1988-03-14"}], "car": "Corolla"}
+OTHER_LAYOUT = {
+    "people": [{"who": "  priya   SHAH ", "born": "1988-03-14", "lives": "sw1a  1aa"}],
+    "car": "Corolla",
+}
 
 # A form that gives no name or date of birth, and the reply that says so.
 ANONYMOUS_APPLICATION = {"vehicle": APPLICATION["vehicle"], "cover": "comprehensive"}
@@ -104,6 +108,21 @@ def test_intake_agent_name_not_on_the_form_fails_without_quoting_the_name(
 
     assert "applicant.full_name is not on the application" in failure.value.error
     assert "Marcus" not in failure.value.error
+
+
+def test_intake_agent_postcode_not_on_the_form_fails_without_quoting_the_postcode(
+    trace: StageTrace, backoff_waits: list[float]
+) -> None:
+    reply = INVALID_REPLIES["postcode-not-on-the-form"]
+    client = FakeClient(reply, reply, reply)
+
+    with pytest.raises(AgentFailure) as failure:
+        intake_agent(
+            IntakeInput(raw_application=APPLICATION), client, trace, sleep=backoff_waits.append
+        )
+
+    assert "applicant.postcode is not on the application" in failure.value.error
+    assert "EX2" not in failure.value.error
 
 
 def test_intake_agent_form_with_another_layout_passes_the_gate(trace: StageTrace) -> None:

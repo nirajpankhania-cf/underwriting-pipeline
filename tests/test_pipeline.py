@@ -134,6 +134,17 @@ ZOE_REPLIES = (REPLIES[0].replace("Priya Shah", "Zoë Shah"), NO_GAPS_REPORTED, 
 MARCUS_APPLICATION = load_cases()["high-risk"].application
 WRONG_PERSON_REPLIES = (COMPLETE_REPLIES[0],) * 3
 
+# Marcus Bell's application again, copied truthfully except for the postcode: his own area has
+# a high theft rate, and the reply gives Priya Shah's, which does not.
+MARCUS_INTAKE = """{
+  "applicant": {"full_name": "Marcus Bell", "date_of_birth": "2004-07-02",
+                "licence_years": 5, "postcode": "M14 5AB"},
+  "vehicle": {"make": "BMW", "model": "M3", "year": 2022, "estimated_value": 55000},
+  "policy": {"coverage": "comprehensive", "annual_mileage": 25000},
+  "missing_fields": []
+}"""
+SAFER_POSTCODE_REPLIES = (MARCUS_INTAKE.replace("M14 5AB", "SW1A 1AA"),) * 3
+
 
 @pytest.fixture
 def client() -> FakeClient:
@@ -452,6 +463,19 @@ def test_run_case_intake_naming_another_person_is_referred_before_any_lookup(
     assert (saved.status, saved.decision) == ("escalated", "refer")
     assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
     assert saved.enrichment is None
+
+
+def test_run_case_intake_giving_another_postcode_is_referred_before_any_lookup(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*SAFER_POSTCODE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=MARCUS_APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert (saved.status, saved.decision) == ("escalated", "refer")
+    assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
+    assert saved.intake is None
 
 
 # ---------- run_case: what each stage is sent ----------
