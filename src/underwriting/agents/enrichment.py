@@ -61,10 +61,17 @@ def _outward_code(postcode: str | None) -> str | None:
     return parts[0] if parts else None
 
 
+def _person_key(applicant: Applicant) -> str | None:
+    """Name and date of birth together: a name alone can be someone else's."""
+    if applicant.full_name is None or applicant.date_of_birth is None:
+        return None
+    return f"{applicant.full_name}|{applicant.date_of_birth.isoformat()}"
+
+
 # Which intake value keys each mock provider. Hazard data is per postcode area, not per person.
 _PROVIDER_KEYS: dict[str, Callable[[Applicant], str | None]] = {
-    "claims_history": lambda applicant: applicant.full_name,
-    "credit_band": lambda applicant: applicant.full_name,
+    "claims_history": _person_key,
+    "credit_band": _person_key,
     "location_hazard": lambda applicant: _outward_code(applicant.postcode),
 }
 

@@ -114,6 +114,13 @@ NO_GAPS_REPORTED = """{
 }"""
 OMITTED_GAPS_REPLIES = (STRANGER_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
 
+# The instructor's first attack, second form: another Priya Shah, born in 1961, who must not be
+# given the record of the Priya Shah born in 1988. The model approves.
+NAMESAKE = {"name": "Priya Shah", "dob": "1961-05-02", "years_licensed": 12, "postcode": "SW1A 1AA"}
+NAMESAKE_APPLICATION = APPLICATION | {"applicant": NAMESAKE, "annual_mileage": 8000}
+NAMESAKE_INTAKE = COMPLETE_REPLIES[0].replace("1988-03-14", "1961-05-02")
+NAMESAKE_REPLIES = (NAMESAKE_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
+
 # Priya's application under a name outside ASCII, to catch a platform-default encoding.
 ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
 ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
@@ -401,6 +408,19 @@ def test_run_case_approve_with_unreported_missing_records_is_referred(
     saved = read_case(tmp_path)
     assert saved.decision == "refer"
     assert saved.decision_overrides == ["no record from: claims_history, credit_band"]
+
+
+def test_run_case_namesake_born_another_day_is_referred_without_the_other_persons_records(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*NAMESAKE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=NAMESAKE_APPLICATION)
+
+    saved = read_case(tmp_path)
+    records = saved.model_dump()["enrichment"]["records"]
+    assert saved.decision == "refer"
+    assert [r["source"] for r in records] == ["location_hazard"]
 
 
 # ---------- run_case: what each stage is sent ----------
