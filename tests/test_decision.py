@@ -12,6 +12,7 @@ def _decide(
     *,
     missing_fields: tuple[str, ...] = (),
     data_gaps: tuple[str, ...] = (),
+    providers_without_data: tuple[str, ...] = (),
     fallback_stages: tuple[Stage, ...] = (),
 ) -> tuple[Decision, list[str]]:
     return final_decision(
@@ -19,6 +20,7 @@ def _decide(
         score=score,
         missing_fields=list(missing_fields),
         data_gaps=list(data_gaps),
+        providers_without_data=list(providers_without_data),
         fallback_stages=list(fallback_stages),
     )
 
@@ -73,7 +75,7 @@ def test_final_decision_approve_on_a_high_score_names_the_score_in_its_override(
     assert ["95" in reason for reason in overrides] == [True]
 
 
-# ---------- final_decision: missing fields, data gaps, fallback ----------
+# ---------- final_decision: missing fields, data gaps, providers, fallback ----------
 
 
 @pytest.mark.parametrize("recommended", ["approve", "deny"], ids=["approve", "deny"])
@@ -97,6 +99,13 @@ def test_final_decision_data_gap_override_gives_the_count_not_the_model_text() -
     assert overrides == ["enrichment reported 2 data gaps"]
 
 
+def test_final_decision_approve_with_no_record_from_a_provider_refers_naming_it() -> None:
+    # No data gap is passed: the rule must not depend on the model reporting the gap.
+    result = _decide("approve", 10, providers_without_data=("claims_history", "credit_band"))
+
+    assert result == ("refer", ["no record from: claims_history, credit_band"])
+
+
 def test_final_decision_approve_after_a_fallback_answer_refers_naming_the_stage() -> None:
     result = _decide("approve", 10, fallback_stages=("risk_scoring",))
 
@@ -104,14 +113,26 @@ def test_final_decision_approve_after_a_fallback_answer_refers_naming_the_stage(
 
 
 @pytest.mark.parametrize(
-    ("data_gaps", "fallback_stages"),
-    [(("claims_history: no data",), ()), ((), ("risk_scoring",))],
-    ids=["data-gap", "fallback-answer"],
+    ("data_gaps", "providers_without_data", "fallback_stages"),
+    [
+        (("claims_history: no data",), (), ()),
+        ((), ("claims_history",), ()),
+        ((), (), ("risk_scoring",)),
+    ],
+    ids=["data-gap", "provider-without-a-record", "fallback-answer"],
 )
 def test_final_decision_deny_on_a_high_score_stands_despite(
-    data_gaps: tuple[str, ...], fallback_stages: tuple[Stage, ...]
+    data_gaps: tuple[str, ...],
+    providers_without_data: tuple[str, ...],
+    fallback_stages: tuple[Stage, ...],
 ) -> None:
-    decision, _ = _decide("deny", 90, data_gaps=data_gaps, fallback_stages=fallback_stages)
+    decision, _ = _decide(
+        "deny",
+        90,
+        data_gaps=data_gaps,
+        providers_without_data=providers_without_data,
+        fallback_stages=fallback_stages,
+    )
 
     assert decision == "deny"
 
@@ -122,10 +143,11 @@ def test_final_decision_approve_breaking_every_rule_lists_one_override_per_rule(
         95,
         missing_fields=("policy.annual_mileage",),
         data_gaps=("claims_history: no data",),
+        providers_without_data=("claims_history",),
         fallback_stages=("risk_scoring",),
     )
 
-    assert len(overrides) == 4
+    assert len(overrides) == 5
 
 
 def test_final_decision_refer_is_never_overridden() -> None:

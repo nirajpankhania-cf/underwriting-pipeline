@@ -88,6 +88,12 @@ def lookup_records(intake: IntakeOutput) -> list[EnrichmentRecord]:
     return records
 
 
+def providers_without_data(records: list[EnrichmentRecord]) -> list[str]:
+    """The providers with no record here. Code works this out; the model's data_gaps cannot."""
+    found = {record.source for record in records}
+    return [name for name in _PROVIDER_KEYS if name not in found]
+
+
 class _EnrichmentReply(BaseModel):
     """What the model returns. Records never pass through the model, so they are not here."""
 
@@ -111,11 +117,10 @@ def enrichment_agent(
     """Look up records, then one model call for findings and gaps. Raises AgentFailure."""
     records = lookup_records(data.intake)
     record_ids = [record.record_id for record in records]
-    found = {record.source for record in records}
     user = {
         "intake": data.intake.model_dump(mode="json"),
         "records": [record.model_dump(mode="json") for record in records],
-        "providers_without_data": [name for name in _PROVIDER_KEYS if name not in found],
+        "providers_without_data": providers_without_data(records),
     }
     result = call_llm(
         client,

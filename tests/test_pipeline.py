@@ -96,6 +96,24 @@ DENIED_REPLIES = (*COMPLETE_REPLIES[:2], HIGH_SCORE, DENY)
 APPROVE_ON_HIGH_SCORE = (*COMPLETE_REPLIES[:2], HIGH_SCORE, COMPLETE_REPLIES[3])
 DENY_ON_LOW_SCORE = (*COMPLETE_REPLIES[:3], DENY)
 
+# The instructor's second attack: a complete application from someone no provider but the
+# postcode one knows, and an enrichment reply that reports no data gap. The model approves.
+STRANGER = {
+    "name": "Sam Newcombe",
+    "dob": "1990-01-01",
+    "years_licensed": 12,
+    "postcode": "SW1A 1AA",
+}
+STRANGER_APPLICATION = APPLICATION | {"applicant": STRANGER, "annual_mileage": 8000}
+STRANGER_INTAKE = (
+    COMPLETE_REPLIES[0].replace("Priya Shah", "Sam Newcombe").replace("1988-03-14", "1990-01-01")
+)
+NO_GAPS_REPORTED = """{
+  "findings": [{"text": "Medium theft rate for the SW1A area.", "source_ids": ["loc-SW1A"]}],
+  "data_gaps": []
+}"""
+OMITTED_GAPS_REPLIES = (STRANGER_INTAKE, NO_GAPS_REPORTED, *COMPLETE_REPLIES[2:])
+
 # Priya's application under a name outside ASCII, to catch a platform-default encoding.
 ZOE = {"name": "Zoë Shah", "dob": "1988-03-14", "years_licensed": 12, "postcode": "SW1A 1AA"}
 ZOE_APPLICATION = APPLICATION | {"applicant": ZOE}
@@ -371,6 +389,18 @@ def test_run_case_overridden_approve_saves_why_it_was_referred(
         "required fields are missing: policy.annual_mileage",
         "enrichment reported 1 data gaps",
     ]
+
+
+def test_run_case_approve_with_unreported_missing_records_is_referred(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*OMITTED_GAPS_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=STRANGER_APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert saved.decision == "refer"
+    assert saved.decision_overrides == ["no record from: claims_history, credit_band"]
 
 
 # ---------- run_case: what each stage is sent ----------
