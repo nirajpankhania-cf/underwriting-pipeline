@@ -60,21 +60,29 @@ def _as_date(value: object) -> date | None:
         return None
 
 
+def _on_form(value: object, form: list[object]) -> bool:
+    """Whether the form gives this value: text whatever its case and spacing, a date as ISO
+    text, a number as a number."""
+    if isinstance(value, date):
+        return value in {_as_date(v) for v in form}
+    if isinstance(value, str):
+        return _folded(value) in {_folded(v) for v in form if isinstance(v, str)}
+    # True equals 1, so a yes on the form is not a number.
+    return value in [v for v in form if isinstance(v, int | float) and not isinstance(v, bool)]
+
+
 class _IntakeReply(IntakeOutput):
-    """What the model returns. Every enrichment lookup is keyed on a value checked here."""
+    """What the model returns. Enrichment lookups and the missing-fields rule read its values."""
 
     @model_validator(mode="after")
-    def lookup_keys_are_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
-        """Part of the gate: the model copies the name, date of birth and postcode."""
+    def values_are_on_the_form(self, info: ValidationInfo) -> "_IntakeReply":
+        """Part of the gate: the model copies each value from the form, it never supplies one."""
         form = list(_leaves(info.context["raw_application"] if info.context else {}))
-        strings = {_folded(v) for v in form if isinstance(v, str)}
-        for field in ("full_name", "postcode"):
-            text = getattr(self.applicant, field)
-            if text is not None and _folded(text) not in strings:
-                raise ValueError(f"applicant.{field} is not on the application")
-        born = self.applicant.date_of_birth
-        if born is not None and born not in {_as_date(v) for v in form}:
-            raise ValueError("applicant.date_of_birth is not on the application")
+        for name in INTAKE_FIELDS:
+            value = self._value(name)
+            copied = name != "policy.coverage"  # an enum the model maps from free text
+            if value is not None and copied and not _on_form(value, form):
+                raise ValueError(f"{name} is not on the application")
         return self
 
 

@@ -145,6 +145,10 @@ MARCUS_INTAKE = """{
 }"""
 SAFER_POSTCODE_REPLIES = (MARCUS_INTAKE.replace("M14 5AB", "SW1A 1AA"),) * 3
 
+# Priya's form gives no mileage. Every intake reply states one, so nothing is null and nothing
+# is listed as missing; the later stages then answer as for a complete case and approve.
+INVENTED_MILEAGE_REPLIES = (*[COMPLETE_REPLIES[0]] * 3, *COMPLETE_REPLIES[1:])
+
 
 @pytest.fixture
 def client() -> FakeClient:
@@ -476,6 +480,19 @@ def test_run_case_intake_giving_another_postcode_is_referred_before_any_lookup(
     assert (saved.status, saved.decision) == ("escalated", "refer")
     assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
     assert saved.intake is None
+
+
+def test_run_case_intake_stating_a_mileage_the_form_omits_is_referred_at_intake(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    client = FakeClient(*INVENTED_MILEAGE_REPLIES)
+
+    run_pipeline(tmp_path, client, backoff_waits.append, application=APPLICATION)
+
+    saved = read_case(tmp_path)
+    assert (saved.status, saved.decision) == ("escalated", "refer")
+    assert saved.model_dump()["escalation"]["failed_stage"] == "intake"
+    assert saved.recommendation is None
 
 
 # ---------- run_case: what each stage is sent ----------
